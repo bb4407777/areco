@@ -32,6 +32,8 @@ final class WxWatch {
     private var cookies: [HTTPCookie] = []
     /// 进后台的时刻：刚切走的一两秒不接手（那一会儿网页还在出声，接了必重）
     private var bgSince: Date = .distantPast
+    /// 网页最近一次心跳：前台每轮轮询都报，6 秒内有心跳说明它在念，原生不接手
+    private var lastWebAlive: Date = .distantPast
     /// 原生取到并排进播报的最大消息时间戳（毫秒）：取到即记，不等念完。
     /// 回前台时报给网页，网页据此跳过，不再重念。
     private var nativeSpokenTs: Double = 0
@@ -59,7 +61,7 @@ final class WxWatch {
 
     // MARK: - 网页同步过来的状态
 
-    func sync(on: Bool, session: String?, cursor: Int?, since: Double?, spoken: Double?, speaking: Double?) {
+    func sync(on: Bool, session: String?, cursor: Int?, since: Double?, spoken: Double?, speaking: Double?, takeover: Bool) {
         self.enabled = on
         if let session, session != self.session {
             // 换会话：水位归零，新会话按自己的时间戳重新算
@@ -76,6 +78,11 @@ final class WxWatch {
         if let since { self.since = since }
         if let spoken { webSpokenTs = max(webSpokenTs, spoken) }
         if let speaking { webSpeakingTs = speaking }
+        if takeover {
+            // 网页进后台点了交接：立刻接手，不等心跳静默与两秒缓冲
+            lastWebAlive = .distantPast
+            bgSince = .distantPast
+        }
         refreshTimer()
     }
 
@@ -83,6 +90,11 @@ final class WxWatch {
     func noteWebSpoken(_ ts: Double) {
         webSpokenTs = max(webSpokenTs, ts)
         if webSpeakingTs == ts { webSpeakingTs = 0 }
+    }
+
+    /// 网页前台心跳
+    func noteWebAlive() {
+        lastWebAlive = Date()
     }
 
     /// 网页开始念某一条 / 停止（0）：只有正在念的这条不被水位挡住，念到一半锁屏能有下文
@@ -138,6 +150,8 @@ final class WxWatch {
     private func poll() {
         // 已经回到前台就交给网页念：这一下正好卡在切前后台的瞬间，两边都念就重复了
         guard UIApplication.shared.applicationState != .active else { return }
+        // 网页还在发心跳（6 秒内）就说明它在念：原生不接手，接了两边必重
+        guard Date().timeIntervalSince(lastWebAlive) > 6 else { return }
         // 刚切后台的头两秒不接手：网页那条还在出声，接了就是同一句念两遍
         guard Date().timeIntervalSince(bgSince) > 2 else { return }
         guard !polling, let session, let url = transcriptURL(session: session, cursor: cursor) else { return }
@@ -161,9 +175,7 @@ final class WxWatch {
                         self.enqueueSpeech(item.text)
                     }
                     // 这一轮回来时已经回到前台了：立刻把水位补报一次，不等下一次进后台再报
-                    if !page.items.isEmpty, UIApplication.shared.applicationState == .active {
-                        self.reportSpoken()
-                    }
+                    if !page.items.isEmpty { self.reportSpoken() }
                 }
             }.resume()
         }

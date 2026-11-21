@@ -14,7 +14,14 @@ import { api } from '../api'
 import ChatMessage from '../components/ChatMessage.vue'
 import { useSpeechStore } from '../stores/speech'
 import { transcriptSpeechId, transcriptSpeechText } from '../utils/speechText'
-import { getNativeSpokenUntil, queryNativeSpoken, spokeSyncedWithin, syncWxWatch } from '../audio/nativePlayer'
+import {
+  getNativeSpokenUntil,
+  getWebSpokenUntil,
+  pingWxAlive,
+  queryNativeSpoken,
+  spokeSyncedWithin,
+  syncWxWatch,
+} from '../audio/nativePlayer'
 import type { TranscriptMessage, TranscriptPart } from '../../../shared/protocol'
 
 interface WeixinSessionRow {
@@ -367,13 +374,41 @@ onMounted(() => {
   }
   document.addEventListener('visibilitychange', onVisibilityChange)
   // 有些机型切后台不触发 visibilitychange：pagehide/pageshow 也推一次，保证壳手上游标是新的
-  window.addEventListener('pagehide', pushWatch)
-  window.addEventListener('pageshow', pushWatch)
+  window.addEventListener('pagehide', onPageLeave)
+  window.addEventListener('pageshow', onPageLeave)
 })
 
-/** 切前后台：推一次最新游标与水位，壳接手时不用凭旧值猜 */
+/** 切前后台：进后台立刻停声、把游标交到「已念完」那条，由原生接手；回前台照常推游标 */
 function onVisibilityChange() {
+  if (document.visibilityState === 'hidden') {
+    // 后台只留原生一个声道：网页停声、游标不推进到已载条数，
+    // 正在念和排队的让原生从头取，免得它从更后面取、把没念的漏掉
+    speech.stop()
+    pushWatch(handoffCursor(), true)
+    return
+  }
   pushWatch()
+}
+
+/** pagehide/pageshow 与 visibilitychange 同口径：进后台把游标交到已念完那条 */
+function onPageLeave() {
+  pushWatch()
+}
+
+/**
+ * 交接游标：只算到「已念完」那条消息。
+ * 后台若把游标推到已载条数，原生会跳过网页已取未念的那几条，声音就断了。
+ */
+function handoffCursor(): number {
+  const spokenUntil = getWebSpokenUntil()
+  if (!spokenUntil) return 0
+  let n = 0
+  for (let i = 0; i < msgs.value.length; i++) {
+    const raw = msgs.value[i].timestamp
+    const ms = raw ? toMs(raw) : 0
+    if (ms > 0 && ms <= spokenUntil) n = i + 1
+  }
+  return n
 }
 
 // 播报只服务当前这一屏：换会话或离开本页即停（同会话页/群聊页口径，2026-11-08 令）
@@ -415,13 +450,15 @@ function toggleAutoSpeak() {
 }
 
 /** 告诉壳「当前会话 + 已载条数 + 起播时刻」：网页进后台定时器会停，壳据此接着自己轮询 */
-function pushWatch() {
+function pushWatch(cursor?: number, takeover?: boolean) {
   const id = selected.value
+  const hidden = document.visibilityState === 'hidden'
   syncWxWatch({
     on: !!id && speech.autoEnabled,
     session: id ?? undefined,
-    cursor: msgs.value.length,
+    cursor: cursor ?? (hidden ? handoffCursor() : msgs.value.length),
     since: autoSince,
+    takeover,
   })
 }
 
@@ -439,11 +476,15 @@ function stopAutoPoll() {
 
 async function pollNewMessages() {
   const id = selected.value
+  // 进后台一律由原生接手：网页再取一遍就会和原生各念一次（13:43 重复实证）
+  if (document.hidden) return
   // 换会话/翻页加载中不轮询：此刻 msgs 正在重建，cursor 会算出满页历史，等于把旧话重念一遍
   if (!id || !speech.autoEnabled || msgLoading.value) return
   // 只念开启时那一个会话；换了会话不补念
   if (id !== autoSession) return
   try {
+    // 前台心跳：原生见到 6 秒内有心跳就不接手，避免切前后台那一下两边同念
+    pingWxAlive()
     // 水位问价与取消息并行：前台连续轮询时原生不会开口，刚报过就不再问，不占时间
     const ask = !spokeSyncedWithin(8000)
     const [page] = await Promise.all([
@@ -481,8 +522,8 @@ async function pollNewMessages() {
 
 onUnmounted(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange)
-  window.removeEventListener('pagehide', pushWatch)
-  window.removeEventListener('pageshow', pushWatch)
+  window.removeEventListener('pagehide', onPageLeave)
+  window.removeEventListener('pageshow', onPageLeave)
   stopAutoPoll()
   syncWxWatch({ on: false })
   speech.stop()

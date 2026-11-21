@@ -57,6 +57,11 @@ export function getNativeSpokenUntil(): number {
   return nativeSpokenUntil
 }
 
+/** 网页已念完的最大时间戳：进后台交接游标时用它算「念到第几条」 */
+export function getWebSpokenUntil(): number {
+  return webSpokenUntil
+}
+
 /**
  * 等原生把「后台念到哪儿」报回来再补载。
  *
@@ -88,6 +93,11 @@ function waitSpoken(timeoutMs: number): Promise<void> {
   })
 }
 
+/** 网页每轮轮询都报一次「我还活着」：原生据此判断前台网页在跑，两三秒内不接手 */
+export function pingWxAlive() {
+  nativeHandler()?.postMessage({ t: 'wxalive' })
+}
+
 /** 网页每念完一条就回报时间戳：原生后台轮询跳过它，锁屏后不再重念 */
 export function reportWxSpoken(ts: number) {
   if (!ts || !Number.isFinite(ts)) return
@@ -106,7 +116,15 @@ export function reportWxSpeaking(ts: number) {
  * 把「当前微信会话 + 已载条数 + 已念水位」交给壳：网页一进后台定时器就停，
  * 壳据此自己轮询新消息并在后台直接播（前台仍由网页轮询，原生不动）。
  */
-export function syncWxWatch(state: { on: boolean; session?: string; cursor?: number; since?: number; spoken?: number }) {
+export function syncWxWatch(state: {
+  on: boolean
+  session?: string
+  cursor?: number
+  since?: number
+  spoken?: number
+  /** 进后台交接：原生收到即立刻接手，不再等心跳静默 */
+  takeover?: boolean
+}) {
   nativeHandler()?.postMessage({ t: 'wxwatch', spoken: webSpokenUntil, speaking: webSpeaking, ...state })
 }
 

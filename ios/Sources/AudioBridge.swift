@@ -200,7 +200,8 @@ final class AudioBridge: NSObject, WKScriptMessageHandler {
                 cursor: (body["cursor"] as? NSNumber)?.intValue,
                 since: (body["since"] as? NSNumber)?.doubleValue,
                 spoken: (body["spoken"] as? NSNumber)?.doubleValue,
-                speaking: (body["speaking"] as? NSNumber)?.doubleValue
+                speaking: (body["speaking"] as? NSNumber)?.doubleValue,
+                takeover: body["takeover"] as? Bool ?? false
             )
         case "wxspoken":
             // 网页念完一条：把时间戳交给原生，后台轮询跳过它，别在锁屏后又念一遍
@@ -211,6 +212,9 @@ final class AudioBridge: NSObject, WKScriptMessageHandler {
         case "wxquery":
             // 网页轮询前主动问水位：当场报一次，网页据此过滤，不靠切前后台事件
             WxWatch.shared.reportSpoken()
+        case "wxalive":
+            // 前台网页心跳：它还活着就由它念，原生不接手（切前后台那一下两边同念的根因）
+            WxWatch.shared.noteWebAlive()
         default:
             break
         }
