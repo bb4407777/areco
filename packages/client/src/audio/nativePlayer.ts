@@ -43,10 +43,8 @@ let nativeSpokenUntil = 0
 let webSpokenUntil = 0
 /** 网页此刻正在念的那一条（毫秒）：只这一条例外放行，念到一半锁屏时原生接着念 */
 let webSpeaking: number = 0
-/** 等原生回报水位的等待者（回前台那一下用） */
+/** 等原生回报水位的等待者（轮询前主动问水位用） */
 let spokenWaiters: Array<() => void> = []
-/** 最近一次收到原生水位的时刻：刚收到就直接放行，不再多等 */
-let lastSpokenSyncAt = 0
 
 export function getNativeSpokenUntil(): number {
   return nativeSpokenUntil
@@ -58,10 +56,18 @@ export function getNativeSpokenUntil(): number {
  * 回前台时网页轮询和原生的 `__arecoWxSpoken` 谁先到不确定：网页先念、原生后报，
  * 同一条就念两遍。这里等那一次回报（最多 timeoutMs，浏览器里没有桥直接返回）。
  */
-export function awaitNativeSpokenSync(timeoutMs = 1500): Promise<void> {
-  if (!nativeHandler()) return Promise.resolve()
-  // 原生刚报过（didBecomeActive 常在 visibilitychange 前后几毫秒到），直接用这份
-  if (Date.now() - lastSpokenSyncAt < 800) return Promise.resolve()
+/**
+ * 主动向壳要一次「后台念到哪儿」：每次轮询前问一遍，拿到的是原生刚刚记账的值，
+ * 不依赖切前后台事件是否触发——这是两边不重念的硬保证。浏览器里没有桥直接返回。
+ */
+export function queryNativeSpoken(timeoutMs = 400): Promise<void> {
+  const handler = nativeHandler()
+  if (!handler) return Promise.resolve()
+  handler.postMessage({ t: 'wxquery' })
+  return waitSpoken(timeoutMs)
+}
+
+function waitSpoken(timeoutMs: number): Promise<void> {
   return new Promise((resolve) => {
     let settled = false
     const finish = () => {
@@ -119,8 +125,7 @@ function installHooks() {
   }
   w.__arecoWxSpoken = (ts: number) => {
     nativeSpokenUntil = Number(ts) || 0
-    lastSpokenSyncAt = Date.now()
-    // 回前台补载在等这次回报，收到即放行
+    // 轮询前的那次问价在等这个回报，收到即放行
     const list = spokenWaiters
     spokenWaiters = []
     for (const fn of list) fn()

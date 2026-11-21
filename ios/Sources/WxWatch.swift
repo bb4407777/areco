@@ -27,6 +27,8 @@ final class WxWatch {
     private var speaking = false
     private var pending: [String] = []
     private var cookies: [HTTPCookie] = []
+    /// 进后台的时刻：刚切走的一两秒不接手（那一会儿网页还在出声，接了必重）
+    private var bgSince: Date = .distantPast
     /// 原生取到并排进播报的最大消息时间戳（毫秒）：取到即记，不等念完。
     /// 回前台时报给网页，网页据此跳过，不再重念。
     private var nativeSpokenTs: Double = 0
@@ -88,13 +90,19 @@ final class WxWatch {
     // MARK: - 生命周期
 
     @objc private func handleBackground() {
+        bgSince = Date()
         refreshTimer()
     }
 
     @objc private func handleForeground() {
         stopTimer()
-        // 把后台取到的时间戳交给网页：无论念没念完都报，网页据此跳过，避免回前台又念一遍。
-        // 报 0 也要报——网页在等这一次回报才补载（不然它会先念再收到水位，重复就发生在这段空窗）。
+        bgSince = .distantPast
+        // 回前台把水位交给网页；报 0 也要报，网页在等这一次回报
+        reportSpoken()
+    }
+
+    /// 把「后台取到哪儿」报给网页：网页回前台补载、或每次轮询前主动来问，都走这一条
+    func reportSpoken() {
         AudioBridge.shared.evaluate("window.__arecoWxSpoken && window.__arecoWxSpoken(\(Int64(nativeSpokenTs)))")
     }
 
@@ -117,7 +125,6 @@ final class WxWatch {
         timer = t
         poll()
     }
-
     private func stopTimer() {
         timer?.invalidate()
         timer = nil
@@ -128,6 +135,8 @@ final class WxWatch {
     private func poll() {
         // 已经回到前台就交给网页念：这一下正好卡在切前后台的瞬间，两边都念就重复了
         guard UIApplication.shared.applicationState != .active else { return }
+        // 刚切后台的头两秒不接手：网页那条还在出声，接了就是同一句念两遍
+        guard Date().timeIntervalSince(bgSince) > 2 else { return }
         guard !polling, let session, let url = transcriptURL(session: session, cursor: cursor) else { return }
         polling = true
         let floor = max(nativeSpokenTs, webSpokenTs)
@@ -150,9 +159,7 @@ final class WxWatch {
                     }
                     // 这一轮回来时已经回到前台了：立刻把水位补报一次，不等下一次进后台再报
                     if !page.items.isEmpty, UIApplication.shared.applicationState == .active {
-                        AudioBridge.shared.evaluate(
-                            "window.__arecoWxSpoken && window.__arecoWxSpoken(\(Int64(self.nativeSpokenTs)))"
-                        )
+                        self.reportSpoken()
                     }
                 }
             }.resume()

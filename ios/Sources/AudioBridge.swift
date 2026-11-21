@@ -208,6 +208,9 @@ final class AudioBridge: NSObject, WKScriptMessageHandler {
         case "wxspeaking":
             // 网页正在念 / 已停（0）：正在念的这条允许原生接着念，其余按水位跳过
             if let ts = (body["ts"] as? NSNumber)?.doubleValue { WxWatch.shared.noteWebSpeaking(ts) }
+        case "wxquery":
+            // 网页轮询前主动问水位：当场报一次，网页据此过滤，不靠切前后台事件
+            WxWatch.shared.reportSpoken()
         default:
             break
         }

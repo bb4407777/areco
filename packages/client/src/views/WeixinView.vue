@@ -14,7 +14,7 @@ import { api } from '../api'
 import ChatMessage from '../components/ChatMessage.vue'
 import { useSpeechStore } from '../stores/speech'
 import { transcriptSpeechId, transcriptSpeechText } from '../utils/speechText'
-import { awaitNativeSpokenSync, getNativeSpokenUntil, syncWxWatch } from '../audio/nativePlayer'
+import { getNativeSpokenUntil, queryNativeSpoken, syncWxWatch } from '../audio/nativePlayer'
 import type { TranscriptMessage, TranscriptPart } from '../../../shared/protocol'
 
 interface WeixinSessionRow {
@@ -366,27 +366,13 @@ onMounted(() => {
     startAutoPoll()
   }
   document.addEventListener('visibilitychange', onVisibilityChange)
-  // 有些切后台只走 pagehide（不进 bfcache 判断）：两条都挂上，回前台都先等原生报水位
-  window.addEventListener('pageshow', onPageShow)
+  // 有些机型切后台不触发 visibilitychange：pagehide/pageshow 也推一次，保证壳手上游标是新的
+  window.addEventListener('pagehide', pushWatch)
+  window.addEventListener('pageshow', pushWatch)
 })
 
-/**
- * 切前后台：进后台前把最新游标和水位再推一次壳（它凭这份接手）；
- * 回前台先挂起补载，等壳报完「念到哪」再念（2026-11-21 重复播报修复）。
- */
+/** 切前后台：推一次最新游标与水位，壳接手时不用凭旧值猜 */
 function onVisibilityChange() {
-  if (document.hidden) {
-    pushWatch()
-    return
-  }
-  resumePending = true
-  pushWatch()
-}
-
-/** 从后台/bfcache 回来：与 visibilitychange 同口径，等原生报完水位再补载 */
-function onPageShow() {
-  if (document.visibilityState === 'hidden') return
-  resumePending = true
   pushWatch()
 }
 
@@ -408,8 +394,6 @@ let autoTimer: number | null = null
 let autoSince = 0
 /** 点「自动播报」时所在的会话：只念这个会话，换会话不算 */
 let autoSession: string | null = null
-/** 刚从后台回到前台：等原生把「念到哪」报回来再补载，否则同一条两边各念一遍 */
-let resumePending = false
 
 function markAutoStart() {
   autoSince = Date.now()
@@ -460,6 +444,9 @@ async function pollNewMessages() {
   // 只念开启时那一个会话；换了会话不补念
   if (id !== autoSession) return
   try {
+    // 每次轮询先问壳一遍「后台念到哪儿」：问的是原生刚记账的值，不靠切前后台事件，
+    // 拿到再取消息，网页就不会把原生刚念过的再念一遍
+    await queryNativeSpoken()
     const page = await api.get<WxTranscriptPage>(
       `/api/weixin/sessions/${encodeURIComponent(id)}/transcript?cursor=${msgs.value.length}`
     )
@@ -467,12 +454,6 @@ async function pollNewMessages() {
     const box = scroller.value
     const nearBottom = !box || box.scrollHeight - box.scrollTop - box.clientHeight < 80
     msgs.value = [...msgs.value, ...page.messages]
-    // 刚回前台：先等原生报完「后台念到哪」，再决定这批哪些要念（晚几百毫秒，好过念两遍）
-    if (resumePending) {
-      resumePending = false
-      await awaitNativeSpokenSync()
-      if (id !== selected.value) return
-    }
     // 后台这段由壳代播过：它报回来的时间戳之前的，补载时只上屏、不再念
     const spokenUntil = getNativeSpokenUntil()
     for (const m of page.messages) {
@@ -498,7 +479,8 @@ async function pollNewMessages() {
 
 onUnmounted(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange)
-  window.removeEventListener('pageshow', onPageShow)
+  window.removeEventListener('pagehide', pushWatch)
+  window.removeEventListener('pageshow', pushWatch)
   stopAutoPoll()
   syncWxWatch({ on: false })
   speech.stop()
