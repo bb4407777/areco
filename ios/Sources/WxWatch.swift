@@ -26,6 +26,9 @@ final class WxWatch {
     private var polling = false
     private var speaking = false
     private var pending: [String] = []
+    /// 已合成待播的音频（FIFO）：播当前句时预取后面两句，句子之间不空等
+    private var ready: [Data] = []
+    private var prefetching = false
     private var cookies: [HTTPCookie] = []
     /// 进后台的时刻：刚切走的一两秒不接手（那一会儿网页还在出声，接了必重）
     private var bgSince: Date = .distantPast
@@ -118,7 +121,7 @@ final class WxWatch {
 
     private func startTimer() {
         guard timer == nil else { return }
-        let t = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
+        let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
             self?.poll()
         }
         RunLoop.main.add(t, forMode: .common)
@@ -231,26 +234,36 @@ final class WxWatch {
     /// 串行播：一条消息的句子合成完一句播一句，避免整段等合成
     private func enqueueSpeech(_ text: String) {
         pending.append(contentsOf: Self.chunks(text))
+        prefetch()
         pump()
     }
 
     private func pump() {
-        guard !speaking else { return }
-        guard !pending.isEmpty else { return }
+        guard !speaking, !ready.isEmpty else { return }
         speaking = true
+        let audio = ready.removeFirst()
+        // 一边播这句，一边把后面两句合成好：合成不再串在句与句之间
+        prefetch()
+        AudioBridge.shared.speakPCM(audio) {
+            DispatchQueue.main.async {
+                self.speaking = false
+                self.pump()
+            }
+        }
+    }
+
+    /// 预取最多两句：ready 里始终压着 2 条，播完立刻接上
+    private func prefetch() {
+        guard !prefetching, ready.count < 2, !pending.isEmpty else { return }
+        prefetching = true
         let sentence = pending.removeFirst()
         synthesize(sentence) { [weak self] data in
             guard let self else { return }
-            guard let data, !data.isEmpty else {
-                self.speaking = false
-                DispatchQueue.main.async { self.pump() }
-                return
-            }
-            AudioBridge.shared.speakPCM(data) {
-                DispatchQueue.main.async {
-                    self.speaking = false
-                    self.pump()
-                }
+            DispatchQueue.main.async {
+                self.prefetching = false
+                if let data, !data.isEmpty { self.ready.append(data) }
+                self.prefetch()
+                self.pump()
             }
         }
     }
@@ -269,21 +282,35 @@ final class WxWatch {
         }.resume()
     }
 
-    /// 按句切，单片不超过 ~140 字：首句合成完就能开口
-    private static func chunks(_ text: String, limit: Int = 140) -> [String] {
+    /// 分句口径与网页端 sentences.ts 一致：硬断句号问号分号换行，
+    /// 逗号顿号只在片段够长（或首句满 10 字）时才断，首句短、开口快
+    private static func chunks(_ text: String) -> [String] {
         var out: [String] = []
         var current = ""
+        var emitted = false
+        func flush() {
+            let piece = current.trimmingCharacters(in: .whitespacesAndNewlines)
+            current = ""
+            guard !piece.isEmpty else { return }
+            // 纯符号碎片合成不出声，并进上一句
+            guard piece.rangeOfCharacter(from: .letters.union(.decimalDigits)) != nil else {
+                if !out.isEmpty { out[out.count - 1] += piece }
+                return
+            }
+            out.append(piece)
+            emitted = true
+        }
         for ch in text {
             current.append(ch)
-            let isBreak = "。！？!?；;\n".contains(ch)
-            if isBreak || current.count >= limit {
-                let piece = current.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !piece.isEmpty { out.append(piece) }
-                current = ""
+            if "。！？!?；;…\n".contains(ch) {
+                flush()
+                continue
+            }
+            if "，、,".contains(ch), current.count >= 60 || (!emitted && current.count >= 10) {
+                flush()
             }
         }
-        let tail = current.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !tail.isEmpty { out.append(tail) }
+        flush()
         return out
     }
 

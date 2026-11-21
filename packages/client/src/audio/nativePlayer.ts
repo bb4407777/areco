@@ -45,6 +45,13 @@ let webSpokenUntil = 0
 let webSpeaking: number = 0
 /** 等原生回报水位的等待者（轮询前主动问水位用） */
 let spokenWaiters: Array<() => void> = []
+/** 最近一次收到原生水位的时刻：刚收到就别再问，省一次往返 */
+let lastSpokenSyncAt = 0
+
+/** 原生水位是否刚报过（ms 内）：前台连续轮询时用它跳过问价 */
+export function spokeSyncedWithin(ms: number): boolean {
+  return Date.now() - lastSpokenSyncAt < ms
+}
 
 export function getNativeSpokenUntil(): number {
   return nativeSpokenUntil
@@ -125,6 +132,7 @@ function installHooks() {
   }
   w.__arecoWxSpoken = (ts: number) => {
     nativeSpokenUntil = Number(ts) || 0
+    lastSpokenSyncAt = Date.now()
     // 轮询前的那次问价在等这个回报，收到即放行
     const list = spokenWaiters
     spokenWaiters = []

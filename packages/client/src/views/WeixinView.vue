@@ -14,7 +14,7 @@ import { api } from '../api'
 import ChatMessage from '../components/ChatMessage.vue'
 import { useSpeechStore } from '../stores/speech'
 import { transcriptSpeechId, transcriptSpeechText } from '../utils/speechText'
-import { getNativeSpokenUntil, queryNativeSpoken, syncWxWatch } from '../audio/nativePlayer'
+import { getNativeSpokenUntil, queryNativeSpoken, spokeSyncedWithin, syncWxWatch } from '../audio/nativePlayer'
 import type { TranscriptMessage, TranscriptPart } from '../../../shared/protocol'
 
 interface WeixinSessionRow {
@@ -388,7 +388,7 @@ watch(selected, () => {
 // 微信是外部来消息、没有 WS 推送，靠轮询补：开着时每 5 秒取一次当前会话的新消息（cursor=已载条数，
 // 服务端 slice(cursor) 只回增量），新到的 assistant 正文排进播报队列。只念新消息、不重放历史；
 // 手动点气泡仍是单条播。离开本页即停轮询（speech.stop 只停声音，定时器单独清）。
-const POLL_MS = 5000
+const POLL_MS = 3000
 let autoTimer: number | null = null
 /** 点「自动播报」的时刻：只念这之后到的消息，历史一律不念 */
 let autoSince = 0
@@ -444,12 +444,14 @@ async function pollNewMessages() {
   // 只念开启时那一个会话；换了会话不补念
   if (id !== autoSession) return
   try {
-    // 每次轮询先问壳一遍「后台念到哪儿」：问的是原生刚记账的值，不靠切前后台事件，
-    // 拿到再取消息，网页就不会把原生刚念过的再念一遍
-    await queryNativeSpoken()
-    const page = await api.get<WxTranscriptPage>(
-      `/api/weixin/sessions/${encodeURIComponent(id)}/transcript?cursor=${msgs.value.length}`
-    )
+    // 水位问价与取消息并行：前台连续轮询时原生不会开口，刚报过就不再问，不占时间
+    const ask = !spokeSyncedWithin(8000)
+    const [page] = await Promise.all([
+      api.get<WxTranscriptPage>(
+        `/api/weixin/sessions/${encodeURIComponent(id)}/transcript?cursor=${msgs.value.length}`
+      ),
+      ask ? queryNativeSpoken() : Promise.resolve(),
+    ])
     if (id !== selected.value || !page.messages.length) return
     const box = scroller.value
     const nearBottom = !box || box.scrollHeight - box.scrollTop - box.clientHeight < 80
