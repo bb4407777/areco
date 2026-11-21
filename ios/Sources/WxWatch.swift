@@ -33,6 +33,9 @@ final class WxWatch {
     /// 网页已念过的最大消息时间戳（毫秒）：网页每念完一条就回传，原生轮询据此跳过。
     /// 两边共用一个水位，谁念过谁记账，另一头不再念。
     private var webSpokenTs: Double = 0
+    /// 网页此刻正在念的那一条（毫秒）：只有这一条例外放行——念到一半锁屏，网页那条没念完，
+    /// 原生接着从头念，总好过没声；除它以外网页念过的一律不重念。
+    private var webSpeakingTs: Double = 0
 
     private init() {
         NotificationCenter.default.addObserver(
@@ -51,13 +54,14 @@ final class WxWatch {
 
     // MARK: - 网页同步过来的状态
 
-    func sync(on: Bool, session: String?, cursor: Int?, since: Double?, spoken: Double?) {
+    func sync(on: Bool, session: String?, cursor: Int?, since: Double?, spoken: Double?, speaking: Double?) {
         self.enabled = on
         if let session, session != self.session {
             // 换会话：水位归零，新会话按自己的时间戳重新算
             self.session = session
             nativeSpokenTs = 0
             webSpokenTs = 0
+            webSpeakingTs = 0
         } else if let session {
             self.session = session
         } else if !on {
@@ -66,12 +70,19 @@ final class WxWatch {
         if let cursor { self.cursor = cursor }
         if let since { self.since = since }
         if let spoken { webSpokenTs = max(webSpokenTs, spoken) }
+        if let speaking { webSpeakingTs = speaking }
         refreshTimer()
     }
 
     /// 网页每念完一条就回报时间戳；原生后台轮询据此跳过，免得锁屏后又重念一遍
     func noteWebSpoken(_ ts: Double) {
         webSpokenTs = max(webSpokenTs, ts)
+        if webSpeakingTs == ts { webSpeakingTs = 0 }
+    }
+
+    /// 网页开始念某一条 / 停止（0）：只有正在念的这条不被水位挡住，念到一半锁屏能有下文
+    func noteWebSpeaking(_ ts: Double) {
+        webSpeakingTs = ts
     }
 
     // MARK: - 生命周期
@@ -120,6 +131,7 @@ final class WxWatch {
         guard !polling, let session, let url = transcriptURL(session: session, cursor: cursor) else { return }
         polling = true
         let floor = max(nativeSpokenTs, webSpokenTs)
+        let speaking = webSpeakingTs
         loadCookies { [weak self] in
             guard let self else { return }
             var request = URLRequest(url: url)
@@ -128,13 +140,19 @@ final class WxWatch {
             if !cookie.isEmpty { request.setValue(cookie, forHTTPHeaderField: "Cookie") }
             URLSession.shared.dataTask(with: request) { data, _, _ in
                 defer { DispatchQueue.main.async { self.polling = false } }
-                guard let data, let page = Self.parseTranscript(data, since: self.since, floor: floor) else { return }
+                guard let data, let page = Self.parseTranscript(data, since: self.since, floor: floor, speaking: speaking) else { return }
                 DispatchQueue.main.async {
                     self.cursor = page.cursor
                     for item in page.items {
                         // 取到就记账，不等念完：中途回前台时网页才不会把这条再念一遍
                         if item.ts > 0 { self.nativeSpokenTs = max(self.nativeSpokenTs, item.ts) }
                         self.enqueueSpeech(item.text)
+                    }
+                    // 这一轮回来时已经回到前台了：立刻把水位补报一次，不等下一次进后台再报
+                    if !page.items.isEmpty, UIApplication.shared.applicationState == .active {
+                        AudioBridge.shared.evaluate(
+                            "window.__arecoWxSpoken && window.__arecoWxSpoken(\(Int64(self.nativeSpokenTs)))"
+                        )
                     }
                 }
             }.resume()
@@ -151,7 +169,7 @@ final class WxWatch {
         var items: [(text: String, ts: Double)]
     }
 
-    private static func parseTranscript(_ data: Data, since: Double, floor: Double) -> Page? {
+    private static func parseTranscript(_ data: Data, since: Double, floor: Double, speaking: Double) -> Page? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let payload = root["data"] as? [String: Any] else { return nil }
         let rows = payload["messages"] as? [[String: Any]] ?? []
@@ -162,8 +180,8 @@ final class WxWatch {
             guard (row["role"] as? String) == "assistant" else { continue }
             // 点「自动播报」之前的旧消息不念（没带时间戳的照念，宁可多念不漏）
             if since > 0, ms > 0, ms < since { continue }
-            // 网页已念过的不重复念；时间戳缺失的照念
-            if floor > 0, ms > 0, ms <= floor { continue }
+            // 网页已念过的不重复念；正在念的那一条例外（念到一半锁屏，原生接着念）
+            if floor > 0, ms > 0, ms <= floor, ms != speaking { continue }
             let parts = row["parts"] as? [[String: Any]] ?? []
             let text = parts
                 .filter { ($0["kind"] as? String) == "text" }

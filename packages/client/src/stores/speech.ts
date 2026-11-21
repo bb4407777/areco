@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { AudioBlockedError, EmptyAudioError, PcmCancelledError, type SpeechPlayer } from '../audio/pcmPlayer'
-import { createSpeechPlayer, reportWxSpoken, syncNativeAudioAuto } from '../audio/nativePlayer'
+import { createSpeechPlayer, reportWxSpoken, reportWxSpeaking, syncNativeAudioAuto } from '../audio/nativePlayer'
 import { splitForSpeech } from '../audio/sentences'
 
 type AudioResult = { response: Response } | { error: unknown }
@@ -25,6 +25,10 @@ interface SpeechEvents {
   onError?: (message: string | null) => void
   /** 自动播报念完一条：带 messageId 与时间戳，微信页据此回报原生水位 */
   onAutoSpoken?: (messageId: string, ts: number) => void
+  /** 自动播报开念某一条：告诉原生「这条还没念完」，锁屏后它可以接着念 */
+  onAutoStart?: (messageId: string, ts: number) => void
+  /** 自动播报结束（念完/中断）：原生不用再接着念 */
+  onAutoEnd?: (messageId: string, ts: number) => void
 }
 
 /** 与 Vue 解耦的队列核心，便于 Fake TTS/播放器单测。 */
@@ -167,6 +171,7 @@ export class SpeechQueue {
         const entry = this.queue.shift()!
         const generation = this.generation
         this.current = entry
+        if (!entry.manual && entry.item.ts) this.events.onAutoStart?.(entry.item.messageId, entry.item.ts)
         this.events.onPlaying?.(entry.item.messageId)
         this.events.onError?.(null)
         const controller = new AbortController()
@@ -197,6 +202,7 @@ export class SpeechQueue {
           }
           if (!entry.manual) {
             this.pendingAuto.delete(entry.item.messageId)
+            if (entry.item.ts) this.events.onAutoEnd?.(entry.item.messageId, entry.item.ts)
             if (succeeded) {
               this.playedAuto.set(entry.item.messageId, entry.fullText ?? entry.item.text)
               if (entry.item.ts) this.events.onAutoSpoken?.(entry.item.messageId, entry.item.ts)
@@ -227,6 +233,8 @@ export const useSpeechStore = defineStore('speech', {
           onBlocked: (blocked) => { this.blocked = blocked },
           onError: (error) => { this.error = error },
           onAutoSpoken: (_id, ts) => { reportWxSpoken(ts) },
+          onAutoStart: (_id, ts) => { reportWxSpeaking(ts) },
+          onAutoEnd: () => { reportWxSpeaking(0) },
         })
         queue.setAutoEnabled(this.autoEnabled)
       }

@@ -41,6 +41,8 @@ export function syncNativeMic(on: boolean) {
 let nativeSpokenUntil = 0
 /** 网页念完、已回报给原生的最大时间戳（毫秒）：随 wxwatch 一起下发，原生轮询据此跳过 */
 let webSpokenUntil = 0
+/** 网页此刻正在念的那一条（毫秒）：只这一条例外放行，念到一半锁屏时原生接着念 */
+let webSpeaking: number = 0
 /** 等原生回报水位的等待者（回前台那一下用） */
 let spokenWaiters: Array<() => void> = []
 /** 最近一次收到原生水位的时刻：刚收到就直接放行，不再多等 */
@@ -77,7 +79,14 @@ export function awaitNativeSpokenSync(timeoutMs = 1500): Promise<void> {
 export function reportWxSpoken(ts: number) {
   if (!ts || !Number.isFinite(ts)) return
   webSpokenUntil = Math.max(webSpokenUntil, ts)
+  if (webSpeaking === ts) webSpeaking = 0
   nativeHandler()?.postMessage({ t: 'wxspoken', ts })
+}
+
+/** 网页开念某一条（ts）/ 停下（0）：只有正在念的这条，锁屏后原生才会接着念 */
+export function reportWxSpeaking(ts: number) {
+  webSpeaking = Number.isFinite(ts) ? ts : 0
+  nativeHandler()?.postMessage({ t: 'wxspeaking', ts: webSpeaking })
 }
 
 /**
@@ -85,7 +94,7 @@ export function reportWxSpoken(ts: number) {
  * 壳据此自己轮询新消息并在后台直接播（前台仍由网页轮询，原生不动）。
  */
 export function syncWxWatch(state: { on: boolean; session?: string; cursor?: number; since?: number; spoken?: number }) {
-  nativeHandler()?.postMessage({ t: 'wxwatch', spoken: webSpokenUntil, ...state })
+  nativeHandler()?.postMessage({ t: 'wxwatch', spoken: webSpokenUntil, speaking: webSpeaking, ...state })
 }
 
 /** 原生回调登记表：一句播完由原生 __arecoAudioDone(id) 唤醒对应的 await */

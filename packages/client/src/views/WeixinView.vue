@@ -366,6 +366,8 @@ onMounted(() => {
     startAutoPoll()
   }
   document.addEventListener('visibilitychange', onVisibilityChange)
+  // 有些切后台只走 pagehide（不进 bfcache 判断）：两条都挂上，回前台都先等原生报水位
+  window.addEventListener('pageshow', onPageShow)
 })
 
 /**
@@ -377,6 +379,13 @@ function onVisibilityChange() {
     pushWatch()
     return
   }
+  resumePending = true
+  pushWatch()
+}
+
+/** 从后台/bfcache 回来：与 visibilitychange 同口径，等原生报完水位再补载 */
+function onPageShow() {
+  if (document.visibilityState === 'hidden') return
   resumePending = true
   pushWatch()
 }
@@ -489,6 +498,7 @@ async function pollNewMessages() {
 
 onUnmounted(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange)
+  window.removeEventListener('pageshow', onPageShow)
   stopAutoPoll()
   syncWxWatch({ on: false })
   speech.stop()
