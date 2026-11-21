@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { AudioBlockedError, EmptyAudioError, PcmCancelledError, type SpeechPlayer } from '../audio/pcmPlayer'
-import { createSpeechPlayer, syncNativeAudioAuto } from '../audio/nativePlayer'
+import { createSpeechPlayer, reportWxSpoken, syncNativeAudioAuto } from '../audio/nativePlayer'
 import { splitForSpeech } from '../audio/sentences'
 
 type AudioResult = { response: Response } | { error: unknown }
@@ -8,6 +8,8 @@ type AudioResult = { response: Response } | { error: unknown }
 export interface SpeechItem {
   messageId: string
   text: string
+  /** 消息时间戳（毫秒）：念完回传给原生做去重水位，微信会话才带 */
+  ts?: number
 }
 
 interface QueueEntry {
@@ -21,6 +23,8 @@ interface SpeechEvents {
   onPlaying?: (messageId: string | null) => void
   onBlocked?: (blocked: boolean) => void
   onError?: (message: string | null) => void
+  /** 自动播报念完一条：带 messageId 与时间戳，微信页据此回报原生水位 */
+  onAutoSpoken?: (messageId: string, ts: number) => void
 }
 
 /** 与 Vue 解耦的队列核心，便于 Fake TTS/播放器单测。 */
@@ -193,7 +197,10 @@ export class SpeechQueue {
           }
           if (!entry.manual) {
             this.pendingAuto.delete(entry.item.messageId)
-            if (succeeded) this.playedAuto.set(entry.item.messageId, entry.fullText ?? entry.item.text)
+            if (succeeded) {
+              this.playedAuto.set(entry.item.messageId, entry.fullText ?? entry.item.text)
+              if (entry.item.ts) this.events.onAutoSpoken?.(entry.item.messageId, entry.item.ts)
+            }
           }
         }
       }
@@ -219,6 +226,7 @@ export const useSpeechStore = defineStore('speech', {
           onPlaying: (id) => { this.playingId = id },
           onBlocked: (blocked) => { this.blocked = blocked },
           onError: (error) => { this.error = error },
+          onAutoSpoken: (_id, ts) => { reportWxSpoken(ts) },
         })
         queue.setAutoEnabled(this.autoEnabled)
       }

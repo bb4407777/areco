@@ -198,8 +198,12 @@ final class AudioBridge: NSObject, WKScriptMessageHandler {
                 on: body["on"] as? Bool ?? false,
                 session: body["session"] as? String,
                 cursor: (body["cursor"] as? NSNumber)?.intValue,
-                since: (body["since"] as? NSNumber)?.doubleValue
+                since: (body["since"] as? NSNumber)?.doubleValue,
+                spoken: (body["spoken"] as? NSNumber)?.doubleValue
             )
+        case "wxspoken":
+            // 网页念完一条：把时间戳交给原生，后台轮询跳过它，别在锁屏后又念一遍
+            if let ts = (body["ts"] as? NSNumber)?.doubleValue { WxWatch.shared.noteWebSpoken(ts) }
         default:
             break
         }

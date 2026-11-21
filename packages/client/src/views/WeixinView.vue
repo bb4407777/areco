@@ -14,7 +14,7 @@ import { api } from '../api'
 import ChatMessage from '../components/ChatMessage.vue'
 import { useSpeechStore } from '../stores/speech'
 import { transcriptSpeechId, transcriptSpeechText } from '../utils/speechText'
-import { getNativeSpokenUntil, syncWxWatch } from '../audio/nativePlayer'
+import { awaitNativeSpokenSync, getNativeSpokenUntil, syncWxWatch } from '../audio/nativePlayer'
 import type { TranscriptMessage, TranscriptPart } from '../../../shared/protocol'
 
 interface WeixinSessionRow {
@@ -365,7 +365,21 @@ onMounted(() => {
     markAutoStart()
     startAutoPoll()
   }
+  document.addEventListener('visibilitychange', onVisibilityChange)
 })
+
+/**
+ * 切前后台：进后台前把最新游标和水位再推一次壳（它凭这份接手）；
+ * 回前台先挂起补载，等壳报完「念到哪」再念（2026-11-21 重复播报修复）。
+ */
+function onVisibilityChange() {
+  if (document.hidden) {
+    pushWatch()
+    return
+  }
+  resumePending = true
+  pushWatch()
+}
 
 // 播报只服务当前这一屏：换会话或离开本页即停（同会话页/群聊页口径，2026-11-08 令）
 watch(selected, () => {
@@ -385,6 +399,8 @@ let autoTimer: number | null = null
 let autoSince = 0
 /** 点「自动播报」时所在的会话：只念这个会话，换会话不算 */
 let autoSession: string | null = null
+/** 刚从后台回到前台：等原生把「念到哪」报回来再补载，否则同一条两边各念一遍 */
+let resumePending = false
 
 function markAutoStart() {
   autoSince = Date.now()
@@ -442,6 +458,12 @@ async function pollNewMessages() {
     const box = scroller.value
     const nearBottom = !box || box.scrollHeight - box.scrollTop - box.clientHeight < 80
     msgs.value = [...msgs.value, ...page.messages]
+    // 刚回前台：先等原生报完「后台念到哪」，再决定这批哪些要念（晚几百毫秒，好过念两遍）
+    if (resumePending) {
+      resumePending = false
+      await awaitNativeSpokenSync()
+      if (id !== selected.value) return
+    }
     // 后台这段由壳代播过：它报回来的时间戳之前的，补载时只上屏、不再念
     const spokenUntil = getNativeSpokenUntil()
     for (const m of page.messages) {
@@ -453,7 +475,7 @@ async function pollNewMessages() {
       if (ms > 0 && ms < autoSince) continue
       if (ms > 0 && ms <= spokenUntil) continue
       // id 必须与气泡同口径（ChatMessage 传的 session-id 是 weixin:<id>），否则自动播时不亮「播报中」
-      speech.enqueueAuto({ messageId: transcriptSpeechId(`weixin:${id}`, tm), text })
+      speech.enqueueAuto({ messageId: transcriptSpeechId(`weixin:${id}`, tm), text, ts: ms || undefined })
     }
     pushWatch()
     if (nearBottom) {
@@ -466,6 +488,7 @@ async function pollNewMessages() {
 }
 
 onUnmounted(() => {
+  document.removeEventListener('visibilitychange', onVisibilityChange)
   stopAutoPoll()
   syncWxWatch({ on: false })
   speech.stop()

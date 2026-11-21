@@ -9,8 +9,9 @@ import WebKit
 /// 所以后台这段由原生按同一接口自己轮询：取到新的 assistant 正文 → /api/tts 合成 →
 /// AVAudioEngine 直接播。前台仍归网页自己轮询，原生只在后台接管。
 ///
-/// 网页通过 arecoAudio 桥的 `{ t: "wxwatch", on, session, cursor }` 告知当前会话与已载条数；
-/// 原生念完把最大时间戳回传 `window.__arecoWxSpoken(ts)`，前台补载时按它跳过，避免重念。
+/// 网页通过 arecoAudio 桥的 `{ t: "wxwatch", on, session, cursor, since, spoken }` 告知当前会话、
+/// 已载条数与已念到的时间戳；每念完一条网页还会单独发 `{ t: "wxspoken", ts }`。
+/// 原生念到哪儿在取到时即记账，回前台用 `window.__arecoWxSpoken(ts)` 交回网页，两边共用水位，不重念。
 final class WxWatch {
     static let shared = WxWatch()
 
@@ -26,8 +27,12 @@ final class WxWatch {
     private var speaking = false
     private var pending: [String] = []
     private var cookies: [HTTPCookie] = []
-    /// 已在后台念过的最大消息时间戳（毫秒）；回前台报给网页做去重
-    private var spokenMaxTs: Double = 0
+    /// 原生取到并排进播报的最大消息时间戳（毫秒）：取到即记，不等念完。
+    /// 回前台时报给网页，网页据此跳过，不再重念。
+    private var nativeSpokenTs: Double = 0
+    /// 网页已念过的最大消息时间戳（毫秒）：网页每念完一条就回传，原生轮询据此跳过。
+    /// 两边共用一个水位，谁念过谁记账，另一头不再念。
+    private var webSpokenTs: Double = 0
 
     private init() {
         NotificationCenter.default.addObserver(
@@ -46,13 +51,27 @@ final class WxWatch {
 
     // MARK: - 网页同步过来的状态
 
-    func sync(on: Bool, session: String?, cursor: Int?, since: Double?) {
+    func sync(on: Bool, session: String?, cursor: Int?, since: Double?, spoken: Double?) {
         self.enabled = on
-        if let session { self.session = session }
-        else if !on { self.session = nil }
+        if let session, session != self.session {
+            // 换会话：水位归零，新会话按自己的时间戳重新算
+            self.session = session
+            nativeSpokenTs = 0
+            webSpokenTs = 0
+        } else if let session {
+            self.session = session
+        } else if !on {
+            self.session = nil
+        }
         if let cursor { self.cursor = cursor }
         if let since { self.since = since }
+        if let spoken { webSpokenTs = max(webSpokenTs, spoken) }
         refreshTimer()
+    }
+
+    /// 网页每念完一条就回报时间戳；原生后台轮询据此跳过，免得锁屏后又重念一遍
+    func noteWebSpoken(_ ts: Double) {
+        webSpokenTs = max(webSpokenTs, ts)
     }
 
     // MARK: - 生命周期
@@ -63,10 +82,9 @@ final class WxWatch {
 
     @objc private func handleForeground() {
         stopTimer()
-        // 把后台念过的时间戳交给网页，让它补载时不再重念
-        if spokenMaxTs > 0 {
-            AudioBridge.shared.evaluate("window.__arecoWxSpoken && window.__arecoWxSpoken(\(Int64(spokenMaxTs)))")
-        }
+        // 把后台取到的时间戳交给网页：无论念没念完都报，网页据此跳过，避免回前台又念一遍。
+        // 报 0 也要报——网页在等这一次回报才补载（不然它会先念再收到水位，重复就发生在这段空窗）。
+        AudioBridge.shared.evaluate("window.__arecoWxSpoken && window.__arecoWxSpoken(\(Int64(nativeSpokenTs)))")
     }
 
     private func refreshTimer() {
@@ -97,8 +115,11 @@ final class WxWatch {
     // MARK: - 轮询
 
     private func poll() {
+        // 已经回到前台就交给网页念：这一下正好卡在切前后台的瞬间，两边都念就重复了
+        guard UIApplication.shared.applicationState != .active else { return }
         guard !polling, let session, let url = transcriptURL(session: session, cursor: cursor) else { return }
         polling = true
+        let floor = max(nativeSpokenTs, webSpokenTs)
         loadCookies { [weak self] in
             guard let self else { return }
             var request = URLRequest(url: url)
@@ -107,10 +128,14 @@ final class WxWatch {
             if !cookie.isEmpty { request.setValue(cookie, forHTTPHeaderField: "Cookie") }
             URLSession.shared.dataTask(with: request) { data, _, _ in
                 defer { DispatchQueue.main.async { self.polling = false } }
-                guard let data, let page = Self.parseTranscript(data, since: self.since) else { return }
+                guard let data, let page = Self.parseTranscript(data, since: self.since, floor: floor) else { return }
                 DispatchQueue.main.async {
                     self.cursor = page.cursor
-                    for text in page.texts { self.enqueueSpeech(text) }
+                    for item in page.items {
+                        // 取到就记账，不等念完：中途回前台时网页才不会把这条再念一遍
+                        if item.ts > 0 { self.nativeSpokenTs = max(self.nativeSpokenTs, item.ts) }
+                        self.enqueueSpeech(item.text)
+                    }
                 }
             }.resume()
         }
@@ -123,32 +148,31 @@ final class WxWatch {
 
     private struct Page {
         var cursor: Int
-        var texts: [String]
-        var maxTs: Double
+        var items: [(text: String, ts: Double)]
     }
 
-    private static func parseTranscript(_ data: Data, since: Double) -> Page? {
+    private static func parseTranscript(_ data: Data, since: Double, floor: Double) -> Page? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let payload = root["data"] as? [String: Any] else { return nil }
         let rows = payload["messages"] as? [[String: Any]] ?? []
         let next = (payload["cursor"] as? NSNumber)?.intValue ?? 0
-        var texts: [String] = []
-        var maxTs: Double = 0
+        var items: [(text: String, ts: Double)] = []
         for row in rows {
             let ms = messageMs(row["timestamp"])
-            maxTs = max(maxTs, ms)
             guard (row["role"] as? String) == "assistant" else { continue }
             // 点「自动播报」之前的旧消息不念（没带时间戳的照念，宁可多念不漏）
             if since > 0, ms > 0, ms < since { continue }
+            // 网页已念过的不重复念；时间戳缺失的照念
+            if floor > 0, ms > 0, ms <= floor { continue }
             let parts = row["parts"] as? [[String: Any]] ?? []
             let text = parts
                 .filter { ($0["kind"] as? String) == "text" }
                 .compactMap { ($0["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
                 .joined(separator: "\n\n")
-            if !text.isEmpty { texts.append(text) }
+            if !text.isEmpty { items.append((text, ms)) }
         }
-        return Page(cursor: next, texts: texts, maxTs: maxTs)
+        return Page(cursor: next, items: items)
     }
 
     /// 服务端给 ISO 字符串；旧的给秒/毫秒数字，两种都吃
@@ -187,10 +211,7 @@ final class WxWatch {
 
     private func pump() {
         guard !speaking else { return }
-        guard !pending.isEmpty else {
-            reportSpoken()
-            return
-        }
+        guard !pending.isEmpty else { return }
         speaking = true
         let sentence = pending.removeFirst()
         synthesize(sentence) { [weak self] data in
@@ -239,11 +260,6 @@ final class WxWatch {
         let tail = current.trimmingCharacters(in: .whitespacesAndNewlines)
         if !tail.isEmpty { out.append(tail) }
         return out
-    }
-
-    private func reportSpoken() {
-        // 真正播完才记账：中断的不算，前台补载时仍会念
-        spokenMaxTs = max(spokenMaxTs, Date().timeIntervalSince1970 * 1000)
     }
 
     // MARK: - 会话凭证

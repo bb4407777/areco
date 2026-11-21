@@ -39,17 +39,53 @@ export function syncNativeMic(on: boolean) {
 
 /** 原生在后台代播过的最大时间戳（毫秒）：前台补载时按它跳过，免得重念 */
 let nativeSpokenUntil = 0
+/** 网页念完、已回报给原生的最大时间戳（毫秒）：随 wxwatch 一起下发，原生轮询据此跳过 */
+let webSpokenUntil = 0
+/** 等原生回报水位的等待者（回前台那一下用） */
+let spokenWaiters: Array<() => void> = []
+/** 最近一次收到原生水位的时刻：刚收到就直接放行，不再多等 */
+let lastSpokenSyncAt = 0
 
 export function getNativeSpokenUntil(): number {
   return nativeSpokenUntil
 }
 
 /**
- * 把「当前微信会话 + 已载条数」交给壳：网页一进后台定时器就停，
+ * 等原生把「后台念到哪儿」报回来再补载。
+ *
+ * 回前台时网页轮询和原生的 `__arecoWxSpoken` 谁先到不确定：网页先念、原生后报，
+ * 同一条就念两遍。这里等那一次回报（最多 timeoutMs，浏览器里没有桥直接返回）。
+ */
+export function awaitNativeSpokenSync(timeoutMs = 1500): Promise<void> {
+  if (!nativeHandler()) return Promise.resolve()
+  // 原生刚报过（didBecomeActive 常在 visibilitychange 前后几毫秒到），直接用这份
+  if (Date.now() - lastSpokenSyncAt < 800) return Promise.resolve()
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = () => {
+      if (settled) return
+      settled = true
+      spokenWaiters = spokenWaiters.filter((fn) => fn !== finish)
+      resolve()
+    }
+    spokenWaiters.push(finish)
+    window.setTimeout(finish, timeoutMs)
+  })
+}
+
+/** 网页每念完一条就回报时间戳：原生后台轮询跳过它，锁屏后不再重念 */
+export function reportWxSpoken(ts: number) {
+  if (!ts || !Number.isFinite(ts)) return
+  webSpokenUntil = Math.max(webSpokenUntil, ts)
+  nativeHandler()?.postMessage({ t: 'wxspoken', ts })
+}
+
+/**
+ * 把「当前微信会话 + 已载条数 + 已念水位」交给壳：网页一进后台定时器就停，
  * 壳据此自己轮询新消息并在后台直接播（前台仍由网页轮询，原生不动）。
  */
-export function syncWxWatch(state: { on: boolean; session?: string; cursor?: number; since?: number }) {
-  nativeHandler()?.postMessage({ t: 'wxwatch', ...state })
+export function syncWxWatch(state: { on: boolean; session?: string; cursor?: number; since?: number; spoken?: number }) {
+  nativeHandler()?.postMessage({ t: 'wxwatch', spoken: webSpokenUntil, ...state })
 }
 
 /** 原生回调登记表：一句播完由原生 __arecoAudioDone(id) 唤醒对应的 await */
@@ -74,6 +110,11 @@ function installHooks() {
   }
   w.__arecoWxSpoken = (ts: number) => {
     nativeSpokenUntil = Number(ts) || 0
+    lastSpokenSyncAt = Date.now()
+    // 回前台补载在等这次回报，收到即放行
+    const list = spokenWaiters
+    spokenWaiters = []
+    for (const fn of list) fn()
   }
   w.__arecoAudioFail = (id: string, message?: string) => {
     const settle = waiters.get(id)
