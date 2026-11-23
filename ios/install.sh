@@ -34,6 +34,28 @@ xcodebuild -project Areco.xcodeproj -scheme Areco \
 EXP=$(security cms -D -i "$APP/embedded.mobileprovision" | plutil -extract ExpirationDate raw -)
 echo "签名有效期至 ${EXP}（UTC，北京时间 +8）"
 
-# iOS 16 不支持 devicectl（CoreDevice 只到 iOS 17+），统一走 ios-deploy
-ios-deploy --id "$DEVICE" --bundle "$APP" --no-wifi --justlaunch
-echo "已装到 ${DEVICE} 并启动（${BUNDLE}）"
+# 安装器按系统版本选：iOS 17+ 用 devicectl（iOS 16 不支持 CoreDevice），16 及以下用 ios-deploy。
+# ios-deploy 在 iOS 18 上会卡在 lldb 连接（实测等 4 分钟无进展），别再拿它装新系统。
+OSVER=$(xcrun xcdevice list --timeout 5 2>/dev/null | python3 -c '
+import json, sys
+dev = sys.argv[1]
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    data = []
+print(next((d.get("operatingSystemVersion", "") for d in data if d.get("identifier") == dev), ""))
+' "$DEVICE")
+MAJOR="${OSVER%%.*}"
+case "$MAJOR" in
+  ''|*[!0-9]*) MAJOR=0 ;;
+esac
+
+if [ "${MAJOR}" -ge 17 ]; then
+  xcrun devicectl device install app --device "$DEVICE" "$APP"
+  if ! xcrun devicectl device process launch --device "$DEVICE" "$BUNDLE"; then
+    echo "装好了，但没能自动启动（多半是锁屏）；解锁后点一下图标。" >&2
+  fi
+else
+  ios-deploy --id "$DEVICE" --bundle "$APP" --no-wifi --justlaunch
+fi
+echo "已装到 ${DEVICE} 并启动（${BUNDLE}，iOS ${OSVER}）"

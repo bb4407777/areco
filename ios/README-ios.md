@@ -18,22 +18,21 @@
 4. **之后走局域网调试，不用插线**：Xcode → Window → Devices and Simulators → 选 iPhone →
    勾「Connect via network」，拔线。同一 Wi-Fi 下设备名旁出现网络标记，⌘R 直接无线安装。
 
-命令行（本机已配对）：**每次装都重签**，一条命令走完：
+命令行（本机已配对）：**每次装都重签**，一条命令走完。
+`install.sh` 先 `xcodebuild -allowProvisioningUpdates` 续一张 7 天签名、打印到期时间，再按系统版本装上去并启动：
+iOS 17+ 走 `devicectl`，iOS 16 及以下走 `ios-deploy`（`ios-deploy` 在 iOS 18 上会卡在 lldb 连接，别用）。
+个人签过期后直接装旧包白装，所以别绕开这一步。
+
+本机现用机：iPhone 14 Pro Max（iOS 16.6.1，UDID `00008120-001849343AE0C01E`）与 iPhone SE 3（iOS 18.2.1，UDID `00008110-001C645E36BA401E`），
+都走 **USB 有线**；装机时手机要解锁。
 
 ```bash
-cd ios && ./install.sh                  # 默认 iPhone 14 Pro Max
-./install.sh <设备UDID>                  # 换机时装别的
+./install.sh                              # Pro Max（默认）
+./install.sh 00008110-001C645E36BA401E    # SE 3
 ```
 
-`install.sh` 先 `xcodebuild -allowProvisioningUpdates` 续一张 7 天签名、打印到期时间，
-再用 `ios-deploy` 装上去并启动。个人签过期后直接装旧包白装，所以别绕开这一步。
-
-本机现用机：iPhone 14 Pro Max（iOS 16.6.1，UDID `00008120-001849343AE0C01E`），**USB 有线**；装机时手机要解锁。
-iOS 16 不支持 `devicectl`（CoreDevice 只支持 iOS 17+），安装一律走 `ios-deploy`：
-
-```bash
-ios-deploy --id <UDID> --bundle <Areco.app> --no-wifi --justlaunch
-```
+手动装（不重签时）：`ios-deploy --id <UDID> --bundle <Areco.app> --no-wifi --justlaunch`（iOS 16）、
+`xcrun devicectl device install app --device <UDID> <Areco.app>`（iOS 17+，启动用 `devicectl device process launch`）。
 
 构建固定用 `generic/platform=iOS`：锁屏状态下按设备 id 构建会卡在 DDI 挂载（Timed out waiting for all destinations）。
 `devicectl` 报「device locked」时先查是不是走成了无线（`xcrun xcdevice list` 看 `interface`）。
