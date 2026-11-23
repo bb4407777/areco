@@ -5,6 +5,7 @@
 // 气泡复用 ChatMessage.vue（markdown、折叠工具块、复制、点按播报单源）。
 // 正文只读；唯一的写动作是输入框那颗「自动跟进」开关（转 weSaw 6131，改的是 weSaw 的开关清单）。
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { NEmpty, NSpin, useMessage } from 'naive-ui'
 import { api } from '../api'
 import ChatMessage from '../components/ChatMessage.vue'
@@ -80,6 +81,18 @@ const AGENT_DOT_TITLE: Record<string, string> = {
 }
 const speech = useSpeechStore()
 const ui = useUiStore()
+const route = useRoute()
+const router = useRouter()
+
+/**
+ * 手机单栏把「正在看哪个会话」写进路由（/wesaw/:id）：iOS 壳的边缘右滑是一次历史后退，
+ * 这样退的是「会话 → 列表」这一层；以前选中只存在组件里，右滑直接退出本板块回到会话首页。
+ * 桌面仍是本地选中、不动 URL（浏览器后退不用在几个会话之间打转）。
+ */
+const routeSessionId = computed(() => {
+  const id = route.params.id
+  return (Array.isArray(id) ? id[0] : id) || null
+})
 
 const rows = ref<WesawSessionRow[]>([])
 const total = ref(0)
@@ -179,7 +192,10 @@ async function load() {
     total.value = page.total
     counts.value = page.counts
     // 原选中不在本列（换分类/搜索）就换人；手机单栏停在列表，桌面展开第一条
-    const keep = selected.value && rows.value.some((r) => r.id === selected.value)
+    // 路由里指定的会话（手机从历史/分享进来）即使不在本列也保留，不把正文清掉
+    const keep =
+      selected.value &&
+      (rows.value.some((r) => r.id === selected.value) || selected.value === routeSessionId.value)
     if (!keep) {
       selected.value = null
       msgs.value = []
@@ -201,6 +217,8 @@ const partText = (m: TranscriptMessage): string =>
   (m.parts ?? []).map((p) => ('text' in p ? p.text : '')).join('')
 
 async function openSession(id: string) {
+  // 手机单栏：会话进历史，边缘右滑才退得回列表（见 routeSessionId 注释）
+  if (ui.isMobile && routeSessionId.value !== id) void router.push(`/wesaw/${encodeURIComponent(id)}`)
   selected.value = id
   msgs.value = []
   pending.value = ''
@@ -329,15 +347,39 @@ function onComposerKey(e: KeyboardEvent): void {
   }
 }
 
-/** 手机返回列表；桌面清空选中（回落到空态） */
-function back() {
+function clearSelection(): void {
   selected.value = null
   msgs.value = []
   pending.value = ''
   msgSig.value = ''
 }
 
-onMounted(() => void load())
+/**
+ * 返回列表：手机走页面历史退一层（点左上角与边缘右滑同一效果）；
+ * 若这个会话是直接进来的（分享链接/刷新，上一页不在本板块）就改成跳回列表，免得退出 App。
+ */
+function back(): void {
+  if (ui.isMobile && routeSessionId.value) {
+    if (String(history.state?.back ?? '').startsWith('/wesaw')) router.back()
+    else void router.replace('/wesaw')
+    return
+  }
+  clearSelection()
+}
+
+// 路由是手机单栏的选中源：右滑/后退到列表就收掉正文，进到某个会话就打开它
+watch(routeSessionId, (id) => {
+  if (id) {
+    if (id !== selected.value) void openSession(id)
+  } else if (selected.value) {
+    clearSelection()
+  }
+})
+
+onMounted(() => {
+  void load()
+  if (routeSessionId.value) void openSession(routeSessionId.value)
+})
 
 // 搜索走后端（会话几千条，只拉当前这屏）
 let typing: ReturnType<typeof setTimeout> | null = null
