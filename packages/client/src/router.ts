@@ -33,6 +33,12 @@ export const router = createRouter({
     { path: '/wesaw', component: () => import('./views/WesawView.vue') },
     // weSaw 单个会话（2026-11-23）：手机单栏点进会话就换这条路由，iOS 壳边缘右滑＝退回列表
     { path: '/wesaw/:id', component: () => import('./views/WesawView.vue') },
+    // 案件工作区（2026-11-24）：桌面案件文件夹为主工作区，每个案卷可绑一个跟进 agent
+    { path: '/cases', component: () => import('./views/CasesView.vue') },
+    // 手机单栏：点进案卷换这条路由，右滑退回列表（同 weSaw）
+    { path: '/cases/:id', component: () => import('./views/CasesView.vue') },
+    // 旧叫法兼容：caselist → 案件
+    { path: '/caselist', redirect: '/cases' },
     // 进程页（2026-11-07）：全机进程一屏，孤儿进程与 OPC 后台任务分色标出，可清孤儿
     { path: '/processes', component: () => import('./views/ProcessesView.vue') },
     // OPC 后台（2026-11-07）：轨道健康 + 看板在办 + 最近跑单，只读

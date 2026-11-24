@@ -5,6 +5,7 @@ import type { RoomControllers } from '../controllers/rooms'
 import type { TtsController } from '../controllers/tts'
 import type { ProcessControllers } from '../controllers/processes'
 import type { OpcControllers } from '../controllers/opc'
+import type { CaseControllers } from '../controllers/cases'
 import { weixinList, weixinSearch, weixinTranscript } from '../controllers/weixin'
 import {
   wesawAutowakeStatus,
@@ -21,7 +22,8 @@ export function createApiRouter(
   rc: RoomControllers,
   tc: TtsController,
   pc: ProcessControllers,
-  oc: OpcControllers
+  oc: OpcControllers,
+  cc: CaseControllers
 ): Router {
   const router = new Router({ prefix: '/api' })
 
@@ -104,6 +106,11 @@ export function createApiRouter(
   // 自动跟进开关：状态与切换都转给 weSaw 6131，两个界面共用同一份清单
   router.get('/wesaw/sessions/:id/autowake', wesawAutowakeStatus)
   router.post('/wesaw/sessions/:id/autowake', wesawAutowakeToggle)
+
+  // 案件工作区（2026-11-24）：桌面案件文件夹做主工作区，每个案卷可绑一个跟进 agent
+  router.get('/cases', cc.list)
+  router.post('/cases/agent', cc.assign)
+  router.post('/cases/agent/unbind', cc.unbind)
 
   router.get('/history', c.historyList)
   router.get('/history/:source/:project/:id/transcript', c.historyTranscript)

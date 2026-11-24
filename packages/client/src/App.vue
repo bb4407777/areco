@@ -71,6 +71,7 @@ function forceUpdate() {
               <router-link v-if="ui.showTasks" to="/tasks" class="nav-link" :class="{ active: route.path.startsWith('/tasks') }">任务</router-link>
               <router-link v-if="ui.showProjects" to="/projects" class="nav-link" :class="{ active: route.path.startsWith('/projects') }">项目</router-link>
               <router-link to="/history" class="nav-link" :class="{ active: route.path.startsWith('/history') }">历史</router-link>
+              <router-link to="/cases" class="nav-link" :class="{ active: route.path.startsWith('/cases') }">案件</router-link>
               <router-link to="/wesaw" class="nav-link" :class="{ active: route.path.startsWith('/wesaw') }">weSaw</router-link>
               <router-link v-if="ui.showProcesses" to="/processes" class="nav-link" :class="{ active: route.path.startsWith('/processes') }">进程</router-link>
               <router-link to="/opc" class="nav-link" :class="{ active: route.path.startsWith('/opc') }">OPC</router-link>
