@@ -102,6 +102,40 @@ const agentStatusTag = computed(() =>
   })
 )
 
+/**
+ * 列表排序＝跟进 agent 最后干活的时间倒序（正在跑的自然在最上面）。
+ * store 是 WS 实时推送的，agent 一出活就重排，不用等接口刷新；没 agent 的按案卷修改时间垫底。
+ */
+const lastWorkAt = (c: CaseEntry): number => {
+  const live = c.agent ? store.byId(c.agent.sessionId) : undefined
+  if (live) return Math.max(live.trafficUpdatedAt ?? 0, live.startedAt ?? 0, live.createdAt)
+  return c.agent?.updatedAt ?? 0
+}
+const orderedCases = computed(() =>
+  [...cases.value].sort((a, b) => {
+    const ka = lastWorkAt(a)
+    const kb = lastWorkAt(b)
+    if (ka !== kb) return kb - ka
+    if (!!a.agent !== !!b.agent) return a.agent ? -1 : 1
+    return b.updatedAt - a.updatedAt || a.folder.localeCompare(b.folder, 'zh-Hans-CN')
+  })
+)
+
+const now = ref(Date.now())
+/** 行尾时间：有 agent 显示「最后一次干活」（刚刚／N分钟前…），没有就还是案卷日期 */
+function timeLabelOf(c: CaseEntry): string {
+  const at = lastWorkAt(c)
+  if (!at) return c.updatedLabel.slice(5)
+  const m = Math.floor((now.value - at) / 60000)
+  if (m < 1) return '刚刚'
+  if (m < 60) return `${m}分钟前`
+  const h = Math.floor(m / 60)
+  if (h < 24) return `${h}小时前`
+  if (h < 48) return '昨天'
+  if (h < 24 * 7) return `${Math.floor(h / 24)}天前`
+  return c.updatedLabel.slice(5)
+}
+
 const tabItems = computed(() => [
   { key: '全部', label: '全部', count: counts.value.all },
   ...categories.value.map((c) => ({ key: c, label: c, count: counts.value.byCategory[c] ?? 0 })),
@@ -416,13 +450,18 @@ watch(
   }
 )
 
+// 相对时间（n分钟前）要自己走表，否则停在页面上一小时还写「3分钟前」
+let clock: ReturnType<typeof setInterval> | null = null
+
 onMounted(() => {
   void load()
   if (routeCaseId.value) selectedId.value = routeCaseId.value
+  clock = setInterval(() => (now.value = Date.now()), 30_000)
 })
 
 onUnmounted(() => {
   if (timer) clearInterval(timer)
+  if (clock) clearInterval(clock)
   speech.stop()
   document.removeEventListener('visibilitychange', onVisible)
   window.removeEventListener('focus', onVisible)
@@ -459,7 +498,7 @@ onUnmounted(() => {
       <NSpin v-if="loading" size="small" class="sb-spin" />
       <div v-else class="sb-list">
         <button
-          v-for="c in cases"
+          v-for="c in orderedCases"
           :key="c.id"
           type="button"
           class="session-item"
@@ -472,7 +511,7 @@ onUnmounted(() => {
           <span class="session-body">
             <span class="session-top">
               <span class="session-name">{{ c.name }}</span>
-              <span v-if="c.updatedLabel" class="session-time">{{ c.updatedLabel.slice(5) }}</span>
+              <span v-if="timeLabelOf(c)" class="session-time">{{ timeLabelOf(c) }}</span>
             </span>
             <span class="session-summary">
               {{ c.code || '未编号' }}<template v-if="c.cause"> · {{ short(c.cause, 26) }}</template
@@ -487,7 +526,7 @@ onUnmounted(() => {
             aria-hidden
           />
         </button>
-        <NEmpty v-if="!cases.length" size="small" description="没有匹配的案卷" class="sb-empty" />
+        <NEmpty v-if="!orderedCases.length" size="small" description="没有匹配的案卷" class="sb-empty" />
       </div>
     </aside>
 

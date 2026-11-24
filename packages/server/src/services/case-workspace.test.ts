@@ -126,6 +126,21 @@ test('agent：cwd 落在案卷里自动认领，显式绑定优先，解绑后�
   assert.equal(svc.resolveCaseAgent(caseDir, [outside, inside]), null)
 })
 
+test('排序：按跟进 agent 最后一次干活时间倒序，没 agent 的垫底', () => {
+  const recent = session({
+    id: 's-recent',
+    cwd: path.join(root, 'Desktop'),
+    trafficUpdatedAt: Date.now(),
+    startedAt: Date.now() - 1000,
+  })
+  svc.bindCaseAgent(placeholderDir, 's-recent')
+  const page = svc.listCases({ sessions: [recent] })
+  assert.equal(page.cases[0].path, placeholderDir)
+  assert.equal(page.cases[0].agent?.sessionId, 's-recent')
+  assert.equal(page.cases[1].agent, null)
+  svc.bindCaseAgent(placeholderDir, null)
+})
+
 test('findCase 只认扫描到的案卷目录', () => {
   assert.ok(svc.findCase(caseDir))
   assert.equal(svc.findCase(path.join(root, 'Desktop')), null)

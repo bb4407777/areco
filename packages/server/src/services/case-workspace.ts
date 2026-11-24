@@ -471,6 +471,17 @@ export function listCases(opts: { sessions: SessionSummary[]; q?: string; catego
         .includes(q)
     })
     .map((c) => ({ ...c, agent: resolveCaseAgent(c.path, opts.sessions) }))
+    // 排序按「跟进 agent 最后干活的时间」倒序（正在干活的最靠前）；没 agent 的排在后面按案卷修改时间
+    .sort((a, b) => {
+      const ka = a.agent?.updatedAt ?? 0
+      const kb = b.agent?.updatedAt ?? 0
+      if (ka || kb) {
+        if (ka !== kb) return kb - ka
+        if (a.agent && !b.agent) return -1
+        if (!a.agent && b.agent) return 1
+      }
+      return b.updatedAt - a.updatedAt || a.folder.localeCompare(b.folder, 'zh-Hans-CN')
+    })
 
   return {
     cases,

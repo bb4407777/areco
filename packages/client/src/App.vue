@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { NConfigProvider, NDialogProvider, NMessageProvider, darkTheme, zhCN, dateZhCN } from 'naive-ui'
 import type { GlobalThemeOverrides } from 'naive-ui'
 import { useSessionsStore } from './stores/sessions'
@@ -9,11 +9,14 @@ import { useSpeechStore } from './stores/speech'
 import { wsClient } from './ws'
 import { frontendUpdateAvailable, frontendUpdateBlocked, reloadFrontendNow } from './utils/frontendUpdate'
 import { syncNativeAudioConfig } from './audio/nativePlayer'
+import { useSwipeBackGuard } from './composables/useSwipeBackGuard'
 
 const store = useSessionsStore()
 const ui = useUiStore()
 const speech = useSpeechStore()
 const route = useRoute()
+// 手机端 tab 根路由装历史挡板：否则 iOS 壳边缘右滑会退到上一个 tab（会话页）
+useSwipeBackGuard(useRouter())
 
 // 启动即把「锁屏是否继续播报」告知 iOS 壳（浏览器里静默跳过）
 syncNativeAudioConfig(ui.backgroundAudio)
