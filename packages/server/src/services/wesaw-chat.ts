@@ -190,9 +190,15 @@ function run(talker: string, dir: string, text: string, resumeId: string): void 
   // CodeBuddy CLI 是 `#!/usr/bin/env node` 脚本：服务由 launchd/start.sh 起时 PATH 只有
   // /opt/homebrew/bin，node 装在 ~/.npm-global/bin 找不到 → env: node: No such file。
   const nodeDir = path.dirname(process.execPath)
+  // 大会话续聊（CodeBuddy 上百 MB 的 JSONL）默认 4G 堆会直接 V8 OOM 崩掉——2026-11-26 20:24
+  // 黄秀凤那次 run 即此（DiagnosticReports/node-2026-11-26-202434.ips）。子进程堆抬到 8G。
+  const nodeOptions = process.env.NODE_OPTIONS ?? ''
   const env = {
     ...process.env,
     PATH: [nodeDir, '/opt/homebrew/bin', '/usr/local/bin', process.env.PATH ?? ''].filter(Boolean).join(':'),
+    NODE_OPTIONS: /--max-old-space-size/.test(nodeOptions)
+      ? nodeOptions
+      : `${nodeOptions} --max-old-space-size=8192`.trim(),
   }
   const child = spawn(bin, args, { cwd: dir, env })
   let buffered = ''
