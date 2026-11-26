@@ -172,6 +172,7 @@ function run(talker: string, dir: string, text: string, resumeId: string): void 
   if (!bin) {
     running.delete(talker)
     releaseLock(dir)
+    void drainQueue(talker)
     return
   }
   const args = [
@@ -211,6 +212,8 @@ function run(talker: string, dir: string, text: string, resumeId: string): void 
     if (newSession && newSession !== resumeId) writeBinding(dir, newSession)
     running.delete(talker)
     releaseLock(dir)
+    // 排队里的下一条：本轮一结束就派，不用等人再点
+    void drainQueue(talker)
   }
 
   const timer = setTimeout(() => child.kill('SIGTERM'), MAX_RUN_MS)
@@ -239,17 +242,143 @@ function run(talker: string, dir: string, text: string, resumeId: string): void 
   })
 }
 
-/** 发一条消息；返回是否已开始执行（进度与结果都靠轮询正文取） */
-export async function sendWesawMessage(talker: string, text: string): Promise<{ ok: boolean; error?: string }> {
+// ---- 排队（与 weSaw 对话栏同口径：忙时入队，当前这轮跑完按序自动派发）----
+
+const QUEUE_TIMEOUT_MS = 10 * 60_000
+const QUEUE_RETRY_MS = 15_000
+
+export interface WesawQueuedMessage {
+  id: string
+  text: string
+  at: number
+}
+
+const queue = new Map<string, WesawQueuedMessage[]>()
+const retryTimers = new Map<string, NodeJS.Timeout>()
+const draining = new Set<string>()
+let queueSeq = 0
+
+function pruneQueue(talker: string): void {
+  const list = queue.get(talker)
+  if (!list?.length) return
+  const alive = list.filter((m) => Date.now() - m.at < QUEUE_TIMEOUT_MS)
+  if (alive.length) queue.set(talker, alive)
+  else queue.delete(talker)
+}
+
+export function wesawQueueOf(talker: string): WesawQueuedMessage[] {
+  pruneQueue(talker)
+  return [...(queue.get(talker) ?? [])]
+}
+
+export function cancelWesawQueued(talker: string, id?: string): number {
+  const list = queue.get(talker) ?? []
+  if (!list.length) return 0
+  const keep = id ? list.filter((m) => m.id !== id) : []
+  const removed = list.length - keep.length
+  if (keep.length) queue.set(talker, keep)
+  else {
+    queue.delete(talker)
+    clearRetry(talker)
+  }
+  return removed
+}
+
+function enqueue(talker: string, text: string): WesawQueuedMessage {
+  const item = {
+    id: `q${Date.now().toString(36)}-${(queueSeq++ % 1000).toString(36)}`,
+    text,
+    at: Date.now()
+  }
+  const list = queue.get(talker) ?? []
+  list.push(item)
+  queue.set(talker, list)
+  return item
+}
+
+function clearRetry(talker: string): void {
+  const timer = retryTimers.get(talker)
+  if (timer) {
+    clearTimeout(timer)
+    retryTimers.delete(talker)
+  }
+}
+
+/** 锁被别人（weSaw app／工人）占着时定期再看一次，锁一放就续发 */
+function scheduleDrain(talker: string): void {
+  if (retryTimers.has(talker)) return
+  const timer = setTimeout(() => {
+    retryTimers.delete(talker)
+    void drainQueue(talker)
+  }, QUEUE_RETRY_MS)
+  timer.unref?.()
+  retryTimers.set(talker, timer)
+}
+
+async function drainQueue(talker: string): Promise<void> {
+  if (draining.has(talker) || running.has(talker)) return
+  draining.add(talker)
+  try {
+    pruneQueue(talker)
+    const list = queue.get(talker) ?? []
+    if (!list.length) {
+      clearRetry(talker)
+      return
+    }
+    const dir = wesawWorkspaceDir(talker)
+    if (!dir || !cliPath()) {
+      clearRetry(talker)
+      return
+    }
+    if (lockHeld(dir)) {
+      scheduleDrain(talker)
+      return
+    }
+    const got = await acquireLock(dir, LOCK_WAIT_MS)
+    if (!got) {
+      scheduleDrain(talker)
+      return
+    }
+    if (running.has(talker)) {
+      releaseLock(dir)
+      return
+    }
+    const item = list.shift()
+    if (!list.length) queue.delete(talker)
+    if (!item || Date.now() - item.at >= QUEUE_TIMEOUT_MS) {
+      releaseLock(dir)
+      // 这条排超时了，接着派下一条
+      if (item) void drainQueue(talker)
+      return
+    }
+    running.add(talker)
+    run(talker, dir, item.text, boundSession(dir))
+  } finally {
+    draining.delete(talker)
+  }
+}
+
+/** 发一条消息；忙线时入队等当前这轮跑完自动派发（返回 queued=true） */
+export async function sendWesawMessage(
+  talker: string,
+  text: string
+): Promise<{ ok: boolean; error?: string; queued?: boolean; id?: string }> {
   const body = text.trim()
   if (!body) return { ok: false, error: '消息为空' }
-  if (running.has(talker)) return { ok: false, error: '上一条还在处理，等它跑完' }
   const dir = wesawWorkspaceDir(talker)
   if (!dir) return { ok: false, error: '这个会话还没有工作区，agent 无处落脚' }
   if (!cliPath()) return { ok: false, error: '找不到 CodeBuddy CLI，无法发送' }
-  if (lockHeld(dir)) return { ok: false, error: 'weSaw 正在处理这条会话，等它跑完再发' }
+  if (running.has(talker) || lockHeld(dir)) {
+    const item = enqueue(talker, body)
+    scheduleDrain(talker)
+    return { ok: true, queued: true, id: item.id }
+  }
   const got = await acquireLock(dir, LOCK_WAIT_MS)
-  if (!got) return { ok: false, error: 'weSaw 正在处理这条会话，等它跑完再发' }
+  if (!got) {
+    const item = enqueue(talker, body)
+    scheduleDrain(talker)
+    return { ok: true, queued: true, id: item.id }
+  }
   running.add(talker)
   run(talker, dir, body, boundSession(dir))
   return { ok: true }

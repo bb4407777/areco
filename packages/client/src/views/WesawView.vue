@@ -46,10 +46,18 @@ interface WesawTranscriptPage {
   messages: TranscriptMessage[]
   cli?: string
 }
-/** 对话框与正文同源（weSaw 绑定的同一份 CodeBuddy 会话），这里只回 busy */
+/** 对话框与正文同源（weSaw 绑定的同一份 CodeBuddy 会话），这里只回 busy 与排队 */
 interface WesawChatPage {
   turns: unknown[]
   busy: boolean
+  /** 忙时发出、还在等当前这轮跑完的消息（服务端按序自动派发） */
+  queue?: WesawQueued[]
+  queued?: boolean
+}
+interface WesawQueued {
+  id: string
+  text: string
+  at: number
 }
 
 const PAGE = 300
@@ -124,6 +132,8 @@ const scroller = ref<HTMLElement | null>(null)
 
 // ---- 对话框（照 weSaw 的输入区；消息走正文同一份会话，这里只留本地回显）----
 const chatBusy = ref(false)
+/** 排队中（当前这轮结束后自动依次发出去） */
+const queue = ref<WesawQueued[]>([])
 const pending = ref('')
 const draft = ref('')
 const sending = ref(false)
@@ -273,6 +283,7 @@ async function loadChat(): Promise<void> {
     const page = await api.get<WesawChatPage>(`/api/wesaw/sessions/${encodeURIComponent(id)}/chat`)
     if (selected.value !== id) return
     chatBusy.value = page.busy
+    queue.value = page.queue ?? []
     // 本地回显一旦进了正文就撤掉，避免同一句出现两次
     if (pending.value && msgs.value.some((m) => m.role === 'user' && partText(m).trim() === pending.value.trim())) {
       pending.value = ''
@@ -324,18 +335,37 @@ async function toggleAutowake(): Promise<void> {
 async function send(): Promise<void> {
   const text = draft.value.trim()
   const id = selected.value
-  if (!text || !id || sending.value || chatBusy.value) return
+  // 忙时不再拦：服务端入队，当前这轮跑完按序自动发（与 weSaw 对话栏同口径）
+  if (!text || !id || sending.value) return
   sending.value = true
   try {
     const page = await api.post<WesawChatPage>(`/api/wesaw/sessions/${encodeURIComponent(id)}/message`, { text })
     draft.value = ''
-    pending.value = text
+    queue.value = page.queue ?? []
     chatBusy.value = page.busy
-    await scrollToEnd()
+    // 排队的那句还没发出去，不能当已发回显——显示在排队区
+    if (!page.queued) {
+      pending.value = text
+      await scrollToEnd()
+    }
   } catch (err) {
     message.error(`发送失败：${(err as Error).message}`)
   } finally {
     sending.value = false
+  }
+}
+
+async function cancelQueued(item: WesawQueued): Promise<void> {
+  const id = selected.value
+  if (!id) return
+  try {
+    const res = await api.post<{ removed: number; queue: WesawQueued[] }>(
+      `/api/wesaw/sessions/${encodeURIComponent(id)}/queue/cancel`,
+      { id: item.id }
+    )
+    if (selected.value === id) queue.value = res.queue
+  } catch (err) {
+    message.error(`撤回失败：${(err as Error).message}`)
   }
 }
 
@@ -538,6 +568,16 @@ onUnmounted(() => {
         <div v-if="chatBusy" class="pane-typing">agent 正在处理…</div>
       </div>
 
+      <div v-if="current && queue.length" class="composer-queue">
+        <div v-for="item in queue" :key="item.id" class="composer-queue-item">
+          <span class="composer-queue-text">{{ item.text }}</span>
+          <span class="composer-queue-hint">排队中 · 当前这轮结束后自动发</span>
+          <button type="button" class="composer-queue-cancel" @click="void cancelQueued(item)">
+            取消
+          </button>
+        </div>
+      </div>
+
       <div v-if="current" class="composer">
         <textarea
           v-model="draft"
@@ -564,10 +604,10 @@ onUnmounted(() => {
           <button
             type="button"
             class="composer-send"
-            :disabled="sending || chatBusy || !draft.trim()"
+            :disabled="sending || !draft.trim()"
             @click="void send()"
           >
-            {{ chatBusy ? '处理中' : sending ? '发送中…' : '发送' }}
+            {{ sending ? '发送中…' : chatBusy ? '排队' : '发送' }}
           </button>
         </div>
       </div>
@@ -937,6 +977,59 @@ onUnmounted(() => {
 }
 
 /* ---- 对话框：照 weSaw 的输入区（圆角输入框 + 右侧发送）---- */
+
+/* 排队区：忙时发出的命令排在输入框上方，逐条可撤 */
+.composer-queue {
+  flex: 0 0 auto;
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 14px 0;
+  background: var(--panel);
+}
+
+.composer-queue-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px dashed var(--border);
+  border-radius: 9px;
+  background: var(--chip-bg);
+}
+
+.composer-queue-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font: 13px/18px inherit;
+}
+
+.composer-queue-hint {
+  flex: 0 0 auto;
+  color: var(--faint);
+  font: 11px/16px inherit;
+}
+
+.composer-queue-cancel {
+  flex: 0 0 auto;
+  padding: 0 8px;
+  height: 22px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--faint);
+  font: 600 12px/22px inherit;
+  cursor: pointer;
+}
+
+.composer-queue + .composer {
+  margin-top: 0;
+}
 
 .composer {
   position: relative;
