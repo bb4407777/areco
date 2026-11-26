@@ -48,6 +48,8 @@ const BORDER_LINE_RE = /^[─━═]{4,}$/
 const BORDER_LABEL_RE = /^[─━═]{2,}\s*\S[─━═]{0,2}\s+\S.*[─━═]{4,}$/
 /** 边框式框的旁证：底边之下那条状态行（「0.0%/300k (auto)  (wb2api) deepseek-v4.1-flash • medium」） */
 const BORDER_FOOTER_RE = /\d+%\/\d+k/
+/** pi 运行中把「已受理、等这轮跑完再插队」的正文画在框里：「Steering: 正文」+「↳ Option+Up to edit …」 */
+const BORDER_STEERING_RE = /(^|\n)\s*Steering:\s/
 
 export interface SessionSnapshot {
   epoch: number
@@ -589,6 +591,13 @@ export class Session extends EventEmitter {
       const box = this.inputBoxText()
       let flatBox = box === null ? null : box.replace(/\s+/g, '')
       const flatSnippet = snippet.replace(/\s+/g, '')
+      // pi 的框里出现「Steering: 正文」＝这句已被受理、等这一轮跑完插入：不是「挂在框里没提交」，
+      // 再补按只会往空编辑器塞回车，最后还误报未送达（2026-11-26 实测：回车 1 秒内就变 Steering）。
+      if (this.steeringAccepted(box, snippet)) {
+        log.info(`[submit] 已受理（steer 待插队，${Date.now() - startedTs}ms，尾字「${snippet}」）`)
+        this.emitSubmitState('ok', attempt, Date.now() - startedTs)
+        return
+      }
       // 转写里出现这条消息＝agent 真的收下了。以它为准立刻收工，不再往下看屏幕：
       // 屏幕只是渲染，长文回显慢、框认错都会误判（2026-11-16，见 submit-ack.ts）。
       if (this.submitAck && submitAckSeen(this.submitAck)) {
@@ -731,6 +740,11 @@ export class Session extends EventEmitter {
         log.info(`[typed-submit] 已提交（转写已确认，补按 ${attempts} 次）`)
         return
       }
+      if (this.steeringAccepted(box, snippet)) {
+        // 已是 steer 待插队＝受理了（pi 把待插队的正文画在框里，容易被当成「还挂着」）
+        log.info(`[typed-submit] 已提交（steer 待插队，补按 ${attempts} 次）`)
+        return
+      }
       if (flatBox.includes(flatSnippet)) {
         // 尾字还在框里＝这下车被吞了，补按（忙/刷屏时不等安静窗）
         if (!seenInBox) {
@@ -801,6 +815,16 @@ export class Session extends EventEmitter {
       out.push(line)
     }
     return out.join('\n')
+  }
+
+  /**
+   * 框里出现「Steering: 正文」＝这句已经作为 steer 被受理（pi 运行中插队），只是还没轮到插入。
+   * CodeBuddy ≥2.111 的实时 steer 同一形态：运行中回车下得去就算送达，不再等框清空。
+   */
+  private steeringAccepted(box: string | null, snippet: string): boolean {
+    if (box === null || !BORDER_STEERING_RE.test(box)) return false
+    // 只认「待插队的就是这一句」：别人的 steer 还挂在框里时，不能替本条宣告送达
+    return box.replace(/\s+/g, '').includes(snippet.replace(/\s+/g, ''))
   }
 
   /**

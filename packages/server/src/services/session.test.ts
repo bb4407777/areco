@@ -238,3 +238,57 @@ test('submitUntilAccepted（pi 故障注入）：启动重绘吞掉首条消息�
     session.dispose()
   }
 })
+
+// ---- pi 运行中的 steer 形态（2026-11-26 实测）----
+// 回车 1 秒内框里就变成两行：` Steering: 正文` + ` ↳ Option+Up to edit all queued messages`，
+// 这一轮跑完正文才被消耗。这不是「挂在框里没提交」，补按回车只会往空编辑器里塞、
+// 最后还误报未送达（CodeBuddy ≥2.111 的实时 steer 同一口径：回车下得去就算送达）。
+
+const steerBox = (text: string) => [PI_RULE, ` Steering: ${text}`, ' ↳ Option+Up to edit all queued messages', PI_RULE, ...PI_FOOTER]
+
+test('inputBoxText：pi 的 Steering 待插队块也能认出框', async () => {
+  const session = makeSession()
+  ;(session as unknown as { shadow: unknown }).shadow = await mcodeScreen(steerBox('STEER-B 只回收到'))
+  const box = (session as unknown as { inputBoxText: () => string | null }).inputBoxText()
+  assert.notEqual(box, null)
+  assert.ok(box?.includes('Steering: STEER-B'))
+})
+
+test('submitUntilAccepted（pi 故障注入）：框里是本条的 Steering 待插队 → 直接判已受理，不再补按', async () => {
+  const session = makeSession()
+  session.spawnProcess(catSpec)
+  try {
+    ;(session as unknown as { shadow: unknown }).shadow = await mcodeScreen(steerBox('STEER-B 只回收到'))
+    const writes: string[] = []
+    ;(session as unknown as { pty: { write: (d: string) => void } }).pty.write = (d: string) => {
+      writes.push(d)
+    }
+    const states: string[] = []
+    session.on('submit-state', (e: { state: string }) => states.push(e.state))
+    const submit = (session as unknown as { submitUntilAccepted: SubmitFn }).submitUntilAccepted
+    submit.call(session, '只回收到', 'STEER-B 只回收到', false, '')
+    await new Promise((r) => setTimeout(r, 1500))
+    assert.equal(writes.filter((w) => w === '\r').length, 0, '已受理还补按＝往空编辑器塞回车')
+    assert.deepEqual(states, ['ok'])
+  } finally {
+    session.dispose()
+  }
+})
+
+test('submitUntilAccepted（pi 故障注入）：框里是别人的 Steering（不含本条尾字）→ 不算受理，照常补按', async () => {
+  const session = makeSession()
+  session.spawnProcess(catSpec)
+  try {
+    ;(session as unknown as { shadow: unknown }).shadow = await mcodeScreen(steerBox('上一条别人的插队'))
+    const writes: string[] = []
+    ;(session as unknown as { pty: { write: (d: string) => void } }).pty.write = (d: string) => {
+      writes.push(d)
+    }
+    const submit = (session as unknown as { submitUntilAccepted: SubmitFn }).submitUntilAccepted
+    submit.call(session, '这条是测试文字ABC', '这条是测试文字ABC', false, '')
+    await new Promise((r) => setTimeout(r, 3500))
+    assert.ok(writes.filter((w) => w === '\r').length >= 1)
+  } finally {
+    session.dispose()
+  }
+})
