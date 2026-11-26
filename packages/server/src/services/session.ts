@@ -37,6 +37,17 @@ const LINE_DISPATCH_HARNESSES = new Set(['workbuddy-stand', 'openclaw'])
  */
 const INPUT_PROMPT_RE = /^\s*[>❯›](\s|$)/
 const INPUT_PROMPT_STRIP_RE = /^\s*[>❯›]\s?/
+/**
+ * 边框式输入框（pi 的口径）：没有提示符，靠整行横线收口——底边是一条满宽横线，
+ * 顶边也是一条（pi 忙时画成「── ⠇ Working ─────」），底边下面紧跟 cwd／上下文占比／模型状态三行。
+ * 只认提示符的旧逻辑在 pi 会话里永远认不出框（日志「框认不出 harness=-」「输入框未画出」），
+ * 提交复看全程退化成盲按：字挂在框里发不出去、首条消息被启动重绘吞掉也发现不了（2026-11-26 实锤）。
+ */
+const BORDER_LINE_RE = /^[─━═]{4,}$/
+/** 边框带标签：↑/↓ N more（正文过长卷动）、「⠇ Working」（顶边状态） */
+const BORDER_LABEL_RE = /^[─━═]{2,}\s*\S[─━═]{0,2}\s+\S.*[─━═]{4,}$/
+/** 边框式框的旁证：底边之下那条状态行（「0.0%/300k (auto)  (wb2api) deepseek-v4.1-flash • medium」） */
+const BORDER_FOOTER_RE = /\d+%\/\d+k/
 
 export interface SessionSnapshot {
   epoch: number
@@ -773,6 +784,7 @@ export class Session extends EventEmitter {
   /**
    * 输入框正文（提示符之后、底部分隔线之前的内容）；认不出输入框形态时返回 null。
    * 窗口取 16 行：TUI 底部还有分隔线、快捷键提示等，只取 6 行会够不着输入框。
+   * 认不出提示符的 TUI（pi）走边框式兜底，见 borderedBoxText()。
    */
   private inputBoxText(): string | null {
     const tail = this.screenTail(16)
@@ -780,7 +792,7 @@ export class Session extends EventEmitter {
     for (let i = 0; i < tail.length; i++) {
       if (INPUT_PROMPT_RE.test(tail[i] ?? '')) promptIdx = i
     }
-    if (promptIdx < 0) return null
+    if (promptIdx < 0) return this.borderedBoxText()
     const out = [(tail[promptIdx] ?? '').replace(INPUT_PROMPT_STRIP_RE, '')]
     for (let i = promptIdx + 1; i < tail.length; i++) {
       const line = tail[i] ?? ''
@@ -789,6 +801,38 @@ export class Session extends EventEmitter {
       out.push(line)
     }
     return out.join('\n')
+  }
+
+  /**
+   * 边框式输入框正文（pi 形态）：屏幕最下面那条满宽横线＝输入框底边，正文在它与上一条横线之间。
+   * 三条旁证一起认，缺一条就返回 null（宁可不认，也不要把正文里的分隔线当输入框乱按回车）：
+   * ① 底边是满宽横线；② 底边之下还有状态行且含「x%/yk」的上下文占比；③ 上一条横线在底边之上。
+   */
+  private borderedBoxText(): string | null {
+    const tail = this.screenTail(24)
+    const isBorder = (line: string) => {
+      const t = line.trim()
+      return BORDER_LINE_RE.test(t) || BORDER_LABEL_RE.test(t)
+    }
+    let bottom = -1
+    for (let i = tail.length - 1; i >= 0; i--) {
+      if (isBorder(tail[i] ?? '')) {
+        bottom = i
+        break
+      }
+    }
+    if (bottom <= 0) return null
+    const below = tail.slice(bottom + 1)
+    if (!below.some((line) => BORDER_FOOTER_RE.test(line))) return null
+    let top = -1
+    for (let i = bottom - 1; i >= 0; i--) {
+      if (isBorder(tail[i] ?? '')) {
+        top = i
+        break
+      }
+    }
+    if (top < 0) return null
+    return tail.slice(top + 1, bottom).join('\n')
   }
 
   /** 输入框里是否还留着刚写入的尾字；按去空白后比对，折行／CJK 宽字符切断也能认出来 */

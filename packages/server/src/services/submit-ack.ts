@@ -6,11 +6,14 @@
 // 记录——提交那一刻就会落一条 user 消息（2026-11-16 实测：22:56:42 提交，22:56:42 落盘），
 // 拿它当唯一判据，屏幕只留作防止误触菜单的兜底。
 import fs from 'node:fs'
-import { agentKindOf, locateAgentFile, parseWorkbuddy } from './agent-transcript'
+import { agentKindOf, locateAgentFile, parsePi, parseWorkbuddy } from './agent-transcript'
+import type { AgentKind } from './agent-transcript'
 import type { Session } from './session'
 
 export interface SubmitAck {
   path: string
+  /** 哪家 agent 的转写：各家 jsonl 结构不同，解析器不能串用 */
+  kind: AgentKind
   /** 写正文之前的文件字节数：只有这之后新落的 user 消息才算这次提交的回执 */
   from: number
   /** 归一化后的尾段（24 字），用来认「这条 user 消息是不是我刚写的那一句」 */
@@ -21,10 +24,13 @@ export interface SubmitAck {
 
 const norm = (text: string) => text.replace(/\s+/g, '').trim()
 
-/** 写正文之前取基线；不是 workbuddy / 定位不到转写文件时返回 null（退回屏幕判断） */
+/** 能拿转写当提交回执的 harness：jsonl 里 user 消息随提交落地 */
+const ACK_KINDS = new Set<AgentKind>(['workbuddy', 'pi'])
+
+/** 写正文之前取基线；不是可读转写的 harness / 定位不到转写文件时返回 null（退回屏幕判断） */
 export function prepareSubmitAck(session: Session, body: string): SubmitAck | null {
   const kind = agentKindOf(session.command, session.harness)
-  if (kind !== 'workbuddy') return null
+  if (!kind || !ACK_KINDS.has(kind)) return null
   const text = norm(body)
   if (!text) return null
   let path: string | null = null
@@ -40,7 +46,7 @@ export function prepareSubmitAck(session: Session, body: string): SubmitAck | nu
   } catch {
     return null
   }
-  return { path, from, key: text.slice(-24), loose: text.length < 8 }
+  return { path, kind, from, key: text.slice(-24), loose: text.length < 8 }
 }
 
 /** 基线之后是否落了这次提交对应的 user 消息 */
@@ -65,7 +71,7 @@ export function submitAckSeen(ack: SubmitAck): boolean {
   // 末尾那行可能正写到一半，丢掉它再解析
   const lines = raw.split('\n')
   lines.pop()
-  const parsed = parseWorkbuddy(lines.join('\n'))
+  const parsed = ack.kind === 'pi' ? parsePi(lines.join('\n')) : parseWorkbuddy(lines.join('\n'))
   for (let i = parsed.length - 1; i >= 0; i--) {
     const msg = parsed[i]
     if (msg.role !== 'user') continue
@@ -76,8 +82,8 @@ export function submitAckSeen(ack: SubmitAck): boolean {
 }
 
 /** 测试用：直接对一段 jsonl 判断是否含指定尾段（不碰文件系统） */
-export function jsonlHasUserKey(raw: string, key: string, loose = false): boolean {
-  const parsed = parseWorkbuddy(raw)
+export function jsonlHasUserKey(raw: string, key: string, loose = false, kind: AgentKind = 'workbuddy'): boolean {
+  const parsed = kind === 'pi' ? parsePi(raw) : parseWorkbuddy(raw)
   return parsed.some((msg) => {
     if (msg.role !== 'user') return false
     const text = norm(msg.parts.map((p) => (p.kind === 'text' ? p.text : '')).join('\n'))

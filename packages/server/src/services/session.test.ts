@@ -143,3 +143,98 @@ test('submitUntilAccepted：认得输入框且尾字在框里 → 补按回车�
     session.dispose()
   }
 })
+
+// ---- pi 的输入框没有提示符（2026-11-26 报障：对话栏发出的命令挂在框里、发送不出去）----
+// pi 的编辑器是两条满宽横线夹正文，底边之下固定三行（cwd／上下文占比／模型），
+// 顶边忙的时候写成「── ⠇ Working ───」。旧正则只认 > ❯ ›，pi 会话一律认不出框。
+
+const PI_RULE = '─'.repeat(100)
+const PI_FOOTER = ['/Users/gao', '0.0%/300k (auto)                              (wb2api) deepseek-v4.1-flash • medium', '🔌 MCP: 1 server enabled']
+
+test('inputBoxText：认得 pi 的边框式输入框（无提示符）', async () => {
+  const session = makeSession()
+  ;(session as unknown as { shadow: unknown }).shadow = await mcodeScreen([
+    PI_RULE,
+    ' Package Updates Available',
+    PI_RULE,
+    '',
+    PI_RULE,
+    '这条是测试文字ABC',
+    PI_RULE,
+    ...PI_FOOTER,
+  ])
+  const box = (session as unknown as { inputBoxText: () => string | null }).inputBoxText()
+  assert.notEqual(box, null, 'pi 的框必须认得出，认不出＝提交复看全程盲按')
+  assert.equal(box?.replace(/\s+/g, ''), '这条是测试文字ABC')
+})
+
+test('inputBoxText：pi 空框返回空串（不是 null），已提交能被判成「框空了」', async () => {
+  const session = makeSession()
+  ;(session as unknown as { shadow: unknown }).shadow = await mcodeScreen([PI_RULE, '', PI_RULE, ...PI_FOOTER])
+  const box = (session as unknown as { inputBoxText: () => string | null }).inputBoxText()
+  assert.equal(box, '')
+})
+
+test('inputBoxText：pi 忙时顶边带 Working 也认得出', async () => {
+  const session = makeSession()
+  const top = `── ⠇ Working ${'─'.repeat(86)}`
+  ;(session as unknown as { shadow: unknown }).shadow = await mcodeScreen([top, '这条是测试文字ABC', PI_RULE, ...PI_FOOTER])
+  const box = (session as unknown as { inputBoxText: () => string | null }).inputBoxText()
+  assert.equal(box?.replace(/\s+/g, ''), '这条是测试文字ABC')
+})
+
+test('inputBoxText：没有 pi 状态行（x%/yk）时不当输入框——正文分隔线不能被误认', async () => {
+  const session = makeSession()
+  ;(session as unknown as { shadow: unknown }).shadow = await mcodeScreen([
+    'assistant 正文第一行',
+    PI_RULE,
+    'assistant 正文第二行',
+    PI_RULE,
+  ])
+  const box = (session as unknown as { inputBoxText: () => string | null }).inputBoxText()
+  assert.equal(box, null)
+})
+
+type SubmitFn = (snippet: string, body: string, absent: boolean, boxBefore: string | null) => void
+
+test('submitUntilAccepted（pi 故障注入）：尾字挂在框里 → 补按回车', async () => {
+  const session = makeSession()
+  session.spawnProcess(catSpec)
+  try {
+    ;(session as unknown as { shadow: unknown }).shadow = await mcodeScreen([
+      PI_RULE,
+      '这条是测试文字ABC',
+      PI_RULE,
+      ...PI_FOOTER,
+    ])
+    const writes: string[] = []
+    ;(session as unknown as { pty: { write: (d: string) => void } }).pty.write = (d: string) => {
+      writes.push(d)
+    }
+    const submit = (session as unknown as { submitUntilAccepted: SubmitFn }).submitUntilAccepted
+    submit.call(session, '这条是测试文字ABC', '这条是测试文字ABC', false, '')
+    await new Promise((r) => setTimeout(r, 1500))
+    assert.ok(writes.filter((w) => w === '\r').length >= 1, '认不出框就一次都不会按')
+  } finally {
+    session.dispose()
+  }
+})
+
+test('submitUntilAccepted（pi 故障注入）：启动重绘吞掉首条消息（框空、无回执）→ 重写一次', async () => {
+  const session = makeSession()
+  session.spawnProcess(catSpec)
+  try {
+    // 写入那一刻框还没画出来（boxBefore=null → 交出去时按 boxAbsent 处理），随后框是空的
+    ;(session as unknown as { shadow: unknown }).shadow = await mcodeScreen([PI_RULE, '', PI_RULE, ...PI_FOOTER])
+    const writes: string[] = []
+    ;(session as unknown as { pty: { write: (d: string) => void } }).pty.write = (d: string) => {
+      writes.push(d)
+    }
+    const submit = (session as unknown as { submitUntilAccepted: SubmitFn }).submitUntilAccepted
+    submit.call(session, '看下areco这边', '看下areco这边', true, null)
+    await new Promise((r) => setTimeout(r, 5000))
+    assert.ok(writes.some((w) => w.includes('看下areco这边')), '首条被吞掉的正文必须补写，不能挂在黑洞里')
+  } finally {
+    session.dispose()
+  }
+})
