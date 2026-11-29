@@ -79,9 +79,6 @@ function forceUpdate() {
               <router-link v-if="ui.showProcesses" to="/processes" class="nav-link" :class="{ active: route.path.startsWith('/processes') }">进程</router-link>
               <router-link to="/opc" class="nav-link" :class="{ active: route.path.startsWith('/opc') }">OPC</router-link>
               <router-link to="/settings" class="nav-link" :class="{ active: route.path === '/settings' }">设置</router-link>
-              <button class="nav-link theme-btn" type="button" :title="ui.theme === 'dark' ? '切到浅色' : '切到深色'" @click="ui.toggleTheme()">
-                {{ ui.theme === 'dark' ? '☀️' : '🌙' }}
-              </button>
             </nav>
           </header>
           <Transition name="fade">
@@ -179,11 +176,6 @@ function forceUpdate() {
 .speech-banner.error {
   color: var(--danger);
 }
-.theme-btn {
-  font-size: 15px;
-  line-height: 1;
-  padding: 5px 8px;
-}
 .conn-banner {
   padding: 6px 16px;
   background: var(--danger-bg);
@@ -240,10 +232,6 @@ function forceUpdate() {
     min-width: 0;
   }
   .nav-link {
-    padding: 5px 4px;
-    font-size: 15px;
-  }
-  .theme-btn {
     padding: 5px 4px;
     font-size: 15px;
   }

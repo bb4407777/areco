@@ -491,6 +491,17 @@ function clearLog() {
     </n-card>
 
     <n-card size="small" class="block">
+      <template #header>外观</template>
+      <div class="pref-row">
+        <div>
+          <div class="pref-label">夜间模式</div>
+          <div class="pref-hint">开启后整站切换为深色主题；偏好存本机，不影响其他设备</div>
+        </div>
+        <n-switch :value="ui.theme === 'dark'" @update:value="(v: boolean) => ui.setTheme(v ? 'dark' : 'light')" />
+      </div>
+    </n-card>
+
+    <n-card size="small" class="block">
       <template #header>对话模式</template>
       <div class="pref-row">
         <div>

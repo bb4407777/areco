@@ -137,10 +137,14 @@ export const useUiStore = defineStore('ui', {
       const bridge = (window as unknown as { webkit?: { messageHandlers?: Record<string, { postMessage(v: unknown): void }> } }).webkit
       bridge?.messageHandlers?.arecoTheme?.postMessage(this.theme)
     },
-    toggleTheme() {
-      this.theme = this.theme === 'dark' ? 'light' : 'dark'
+    setTheme(mode: ThemeMode) {
+      if (this.theme === mode) return
+      this.theme = mode
       this.applyTheme()
       this.persist()
+    },
+    toggleTheme() {
+      this.setTheme(this.theme === 'dark' ? 'light' : 'dark')
     },
     setFontSize(size: number) {
       this.fontSize = Math.max(10, Math.min(20, size))
