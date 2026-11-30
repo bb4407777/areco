@@ -696,12 +696,39 @@ export interface WesawTranscriptPage {
   cli?: string
 }
 
+/** weSaw 6131 的对话历史：与对话栏同一份解析 + 排序；取不到返回 null，走本地回落 */
+interface WesawRemoteMessage {
+  role: 'user' | 'assistant'
+  text: string
+  timestamp?: number
+}
+
+async function fetchWesawHistory(chatKey: string): Promise<TranscriptMessage[] | null> {
+  try {
+    const token = fs.readFileSync(WESAW_TOKEN, 'utf8').trim()
+    const res = await fetch(`${WESAW_API}/agent_chat_history?chat=${encodeURIComponent(chatKey)}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(5000),
+    })
+    if (!res.ok) return null
+    const payload = (await res.json()) as { success?: boolean; messages?: WesawRemoteMessage[] }
+    if (!payload.success || !Array.isArray(payload.messages)) return null
+    return payload.messages.map((message) => ({
+      role: message.role,
+      parts: [{ kind: 'text' as const, text: message.text }],
+      timestamp: message.timestamp ? new Date(message.timestamp).toISOString() : null,
+    }))
+  } catch {
+    return null
+  }
+}
+
 /**
  * 读一个 weSaw 会话的 agent 对话。id = talker（wxid / 群 id / 公众号 id）的 base64url。
- * 合并口径与 weSaw 一致：会话流水的 user 消息 ＋ project.md 条目（翻成旧→新）
- * ＋ 比最新条目更晚、且未被条目覆盖的助手回复，按时间正序排。
+ * 有 weSaw 主进程可用时直接取 6131 的同一份历史（同进程解析 + 同排序，两边显示永远一致）；
+ * 取不到才回落本地解析（会话流水的 user ＋ project 条目）。2026-11-26 高律师「两边要一样」。
  */
-export function readWesawTranscript(id: string): WesawTranscriptPage {
+export async function readWesawTranscript(id: string): Promise<WesawTranscriptPage> {
   let talker: string
   try {
     talker = Buffer.from(id, 'base64url').toString('utf8')
@@ -710,6 +737,14 @@ export function readWesawTranscript(id: string): WesawTranscriptPage {
   }
   const dir = workspaceDirs().get(talker)
   if (!dir || !safeIsDir(dir)) return { exists: false, messages: [] }
+
+  const chatKey = wesawChatKeyOf(talker)
+  if (chatKey) {
+    const remote = await fetchWesawHistory(chatKey)
+    if (remote) {
+      return { exists: remote.length > 0, messages: remote, cli: readBinding(dir).cli || undefined }
+    }
+  }
 
   const bind = readBinding(dir)
   const resolved = resolveTranscript(dir, bind.cli, bind.sessionId)
@@ -737,8 +772,6 @@ export function readWesawTranscript(id: string): WesawTranscriptPage {
     if (t.length < 40) return false
     return entryBlob.includes(t.slice(0, 40)) || entryBlob.includes(t.slice(-40))
   }
-  const newestEntryTs = entries.reduce((max, e) => Math.max(max, e.timestamp), 0)
-
   const tsOf = (m: TranscriptMessage): number => {
     const iso = (m as unknown as { timestamp?: string | null }).timestamp
     const parsed = iso ? Date.parse(iso) : NaN
@@ -746,11 +779,16 @@ export function readWesawTranscript(id: string): WesawTranscriptPage {
   }
 
   const users = session.filter((m) => m.role === 'user')
+  // 助手回复只按「是否已被 project.md 纪要覆盖」去重，不按时间截断。
+  // 旧写法是 tsOf(m) > newestEntryTs；纪要从标题只解析到日期（当天 00:00），
+  // 于是只要第二天落了一条新纪要，前一天的回复就全部被判为「已在纪要里」而被吞——
+  // 表现为「明明回复了却看不到」（2026-11-30 25民1047 线：20:03 问、20:10 答，
+  // 次日纪要一落，那条答就不见了）。
   const tail = session.filter((m) => {
     if (m.role !== 'assistant') return false
     const text = messageText(m)
     if (!text) return false
-    return tsOf(m) > newestEntryTs && !covered(text)
+    return !covered(text)
   })
   const projectMsgs: TranscriptMessage[] = entries
     .slice()
