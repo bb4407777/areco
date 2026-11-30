@@ -706,8 +706,9 @@ function readRaw(file: string, limit = MAX_READ_BYTES): string {
   }
 }
 
-/** 单个会话文件只读尾部，按 (size, mtime) 缓存解析结果——几十份文件轮询也不重读 */
-const SESSION_TAIL_BYTES = 2 * 1024 * 1024
+/** 会话文件按整份读（上限 20MB），按 (size, mtime) 缓存解析结果——几十份文件轮询也不重读。
+ *  不能用「只读尾部」省事：5MB 的会话里头部全是用户指令，砍掉就成「我发的命令不见了」。 */
+const SESSION_READ_BYTES = MAX_READ_BYTES
 const sessionCache = new Map<string, { size: number; mtime: number; msgs: TranscriptMessage[] }>()
 
 function parseSessionFile(file: string, cli: string): TranscriptMessage[] {
@@ -722,7 +723,7 @@ function parseSessionFile(file: string, cli: string): TranscriptMessage[] {
   if (hit && hit.size === st.size && hit.mtime === st.mtimeMs) return hit.msgs
   let msgs: TranscriptMessage[] = []
   try {
-    const raw = readRaw(file, SESSION_TAIL_BYTES)
+    const raw = readRaw(file, SESSION_READ_BYTES)
     msgs =
       cli === 'codebuddy'
         ? parseCodebuddy(raw)
