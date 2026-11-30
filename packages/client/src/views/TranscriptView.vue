@@ -105,7 +105,6 @@ const menuOptions = computed(() => {
   if (s.archived) options.push({ label: '恢复到看板', key: 'unarchive' })
   else options.push({ label: '归档（移出看板，保留记录）', key: 'archive' })
   options.push({ label: '删除会话', key: 'remove' })
-  options.push({ label: ui.theme === 'dark' ? '切到浅色 ☀️' : '切到深色 🌙', key: 'theme' })
   return options
 })
 
@@ -124,7 +123,6 @@ function onMenu(key: string) {
   else if (key === 'restart') void run(() => store.restart(id, false))
   else if (key === 'resume') void run(() => store.restart(id, true))
   else if (key === 'rename') openRename(id, session.value?.name ?? '')
-  else if (key === 'theme') ui.toggleTheme()
   else if (key === 'archive') void run(() => store.archive(id))
   else if (key === 'unarchive') void run(() => store.unarchive(id))
   // 删除成功后 session 消失，「会话被删除→回看板」watch 自动导航

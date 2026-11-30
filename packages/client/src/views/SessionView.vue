@@ -118,7 +118,6 @@ const menuOptions = computed(() => {
   options.push({ label: '删除会话', key: 'remove' })
   options.push({ label: `终端字号 ${ui.fontSize}px（点击增大）`, key: 'font' })
   options.push({ label: `终端字号 ${ui.fontSize}px（点击缩小）`, key: 'font-dec' })
-  options.push({ label: ui.theme === 'dark' ? '切到浅色 ☀️' : '切到深色 🌙', key: 'theme' })
   return options
 })
 
@@ -154,7 +153,6 @@ function onMenu(key: string) {
     })
   else if (key === 'font') ui.setFontSize(ui.fontSize >= 18 ? 11 : ui.fontSize + 1)
   else if (key === 'font-dec') ui.setFontSize(ui.fontSize <= 11 ? 18 : ui.fontSize - 1)
-  else if (key === 'theme') ui.toggleTheme()
   else if (key === 'remove') {
     void run(async () => {
       await store.remove(id)
