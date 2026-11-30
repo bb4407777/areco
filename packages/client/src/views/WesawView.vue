@@ -157,6 +157,24 @@ const allMsgs = computed<TranscriptMessage[]>(() => {
   return list
 })
 
+/** 气泡 key：按内容定，不按下标——刷新时列表一换，下标会串位、看着像气泡凭空消失 */
+const renderMsgs = computed<Array<{ key: string; m: TranscriptMessage }>>(() => {
+  const seen = new Map<string, number>()
+  return allMsgs.value.map((m) => {
+    const text = partText(m)
+    let hash = 0
+    for (let i = 0; i < text.length; i += 1) hash = (hash * 31 + text.charCodeAt(i)) | 0
+    const base = `${m.role}:${(m as unknown as { timestamp?: string | null }).timestamp ?? ''}:${text.length}:${hash}`
+    const n = (seen.get(base) ?? 0) + 1
+    seen.set(base, n)
+    return { key: `${base}#${n}`, m }
+  })
+})
+
+/** 上翻阅读期间攒下的新版正文：不立刻替换，等回到底部再套用 */
+const pendingMsgs = ref<TranscriptMessage[] | null>(null)
+const pendingCli = ref('')
+
 const current = computed(() => rows.value.find((r) => r.id === selected.value) ?? null)
 const hasMore = computed(() => rows.value.length < total.value)
 const countOf = (c: Category) =>
@@ -234,6 +252,7 @@ async function openSession(id: string) {
   pending.value = ''
   agentCli.value = ''
   msgSig.value = ''
+  pendingMsgs.value = null
   msgLoading.value = true
   autowakeError.value = ''
   void loadAutowake(id)
@@ -264,16 +283,40 @@ async function refreshTranscript(): Promise<void> {
     if (selected.value !== id) return
     const next = page.exists ? page.messages : []
     const sig = sigOf(next)
-    if (sig === msgSig.value) return
+    if (sig === msgSig.value) {
+      pendingMsgs.value = null
+      return
+    }
     const el = scroller.value
     const atBottom = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 80
+    // 正在上翻就读旧的那份，换了会把读到一半的气泡抽走；回到底部再一次性套用
+    if (!atBottom) {
+      pendingMsgs.value = next
+      pendingCli.value = page.cli ?? ''
+      return
+    }
     msgSig.value = sig
     msgs.value = next
+    pendingMsgs.value = null
     agentCli.value = page.cli ?? ''
-    if (atBottom) await scrollToEnd()
+    await scrollToEnd()
   } catch {
     // 轮询失败保持当前显示，不打断阅读
   }
+}
+
+/** 回到底部就把攒着的新版正文套上 */
+function onMsgsScroll(): void {
+  const el = scroller.value
+  if (!el) return
+  if (el.scrollHeight - el.scrollTop - el.clientHeight >= 80) return
+  const next = pendingMsgs.value
+  if (!next) return
+  pendingMsgs.value = null
+  msgSig.value = sigOf(next)
+  msgs.value = next
+  agentCli.value = pendingCli.value || agentCli.value
+  void scrollToEnd()
 }
 
 async function loadChat(): Promise<void> {
@@ -561,9 +604,9 @@ onUnmounted(() => {
         description="这个会话还没有 agent 记录"
         class="pane-empty"
       />
-      <div v-else ref="scroller" class="msgs">
-        <div v-for="(m, i) in allMsgs" :key="i" class="msg-wrap">
-          <ChatMessage :message="m" :agent-label="agentCli || current?.cli || 'weSaw'" speakable :session-id="`wesaw:${selected}`" />
+      <div v-else ref="scroller" class="msgs" @scroll.passive="onMsgsScroll">
+        <div v-for="item in renderMsgs" :key="item.key" class="msg-wrap">
+          <ChatMessage :message="item.m" :agent-label="agentCli || current?.cli || 'weSaw'" speakable :session-id="`wesaw:${selected}`" />
         </div>
         <div v-if="chatBusy" class="pane-typing">agent 正在处理…</div>
       </div>

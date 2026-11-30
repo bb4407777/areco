@@ -120,26 +120,30 @@ export function cbSessionFile(workspaceDir: string, sessionId: string): string |
   return fs.existsSync(file) ? file : null
 }
 
-function newestJsonl(dir: string): string | null {
+/** 该工作区全部会话文件，最新在前（同一 cwd 下每开一轮就是一个新 jsonl） */
+function jsonlFiles(dir: string, keep = 40): string[] {
   let names: string[]
   try {
     names = fs.readdirSync(dir)
   } catch {
-    return null
+    return []
   }
-  let best: { m: number; f: string } | null = null
+  const out: Array<{ m: number; f: string }> = []
   for (const name of names) {
     if (!name.endsWith('.jsonl')) continue
     const full = path.join(dir, name)
     try {
       const st = fs.statSync(full)
       if (!st.isFile()) continue
-      if (!best || st.mtimeMs > best.m) best = { m: st.mtimeMs, f: full }
+      out.push({ m: st.mtimeMs, f: full })
     } catch {
       // 跳过读不到的
     }
   }
-  return best?.f ?? null
+  return out
+    .sort((a, b) => b.m - a.m)
+    .slice(0, keep)
+    .map((x) => x.f)
 }
 
 interface Resolved {
@@ -148,23 +152,12 @@ interface Resolved {
   cli: string
 }
 
-function mtimeOf(file: string): number {
-  try {
-    return fs.statSync(file).mtimeMs
-  } catch {
-    return 0
-  }
-}
-
 /**
- * 绑定 + 工作区 → 正文文件。正文统一优先 CodeBuddy：绑定是 codebuddy 就认它的 sessionId，
- * 否则取该 cwd 下最近一份 CodeBuddy 会话；老引擎（kimi/pi）只在没有 CodeBuddy 会话、
- * 或老会话比 CodeBuddy 还新时才用。qoder 不再读取（已过时）。
+ * 该工作区的全部会话文件：每开一轮 agent 就是一个新 jsonl，只读最新那份会把
+ * 前几轮的问答整段丢掉（2026-11-30 高律师报「回复了也没有显示」）。
  */
-function resolveTranscript(workspaceDir: string, cli: string, sessionId: string): Resolved {
-  const cbBound = cli === 'codebuddy' ? cbSessionFile(workspaceDir, sessionId) : null
-  const cbFile = cbBound ?? newestJsonl(cbProjectDir(workspaceDir))
-
+function resolveTranscripts(workspaceDir: string, cli: string, sessionId: string): Resolved[] {
+  const out: Resolved[] = jsonlFiles(cbProjectDir(workspaceDir)).map((file) => ({ file, cli: 'codebuddy' }))
   let legacy: string | null = null
   if (cli === 'kimi') {
     const dir = kimiDirs().get(sessionId)
@@ -176,10 +169,8 @@ function resolveTranscript(workspaceDir: string, cli: string, sessionId: string)
     const file = piFiles().get(sessionId)
     if (file && fs.existsSync(file)) legacy = file
   }
-
-  if (cbFile && (!legacy || mtimeOf(cbFile) >= mtimeOf(legacy))) return { file: cbFile, cli: 'codebuddy' }
-  if (legacy) return { file: legacy, cli }
-  return { file: cbFile, cli: cbFile ? 'codebuddy' : '' }
+  if (legacy) out.push({ file: legacy, cli })
+  return out
 }
 
 // ---- 列表 ----
@@ -524,9 +515,50 @@ export async function listWesawSessions(
 // weSaw 把 project.md 的工作纪要条目还原成 assistant 气泡（三种写法并存），
 // 会话流水里没写进条目的助手回复补在后面；user 侧照旧走会话流水。
 
-const PROJECT_ENTRY_RE = /^#{2,3}\s+\**\s*(\d{4})[-‑–](\d{2})[-‑–](\d{2})(?:[ T](\d{2}):(\d{2}))?(?::\d{2})?\s*(.*)$/
-const PROJECT_BULLET_RE = /^[-*]\s+\**\s*(\d{4})[-‑–](\d{2})[-‑–](\d{2})(?:[ T](\d{2}):(\d{2}))?\s*(.*)$/
-const PROJECT_BARE_RE = /^\**\s*(\d{4})[-‑–](\d{2})[-‑–](\d{2})(?:[ T](\d{2}):(\d{2}))?(?::\d{2})?\s*\**\s*[—–：:-]\s*(.*)$/
+// 日期三种分隔符都在用（-、/、‑、–）；分钟常写成 20:3x（只精确到十位），不能按「无时间」丢掉。
+const PROJECT_ENTRY_RE = /^#{2,3}\s+\**\s*(\d{4})[/\-‑–](\d{1,2})[/\-‑–](\d{1,2})(?:[ T](\d{1,2}):(\d{1,2}|[0-9]?[xX]))?(?::\d{2})?/
+const PROJECT_BULLET_RE = /^[-*]\s+\**\s*(\d{4})[/\-‑–](\d{1,2})[/\-‑–](\d{1,2})(?:[ T](\d{1,2}):(\d{1,2}|[0-9]?[xX]))?/
+const PROJECT_BARE_RE = /^\**\s*(\d{4})[/\-‑–](\d{1,2})[/\-‑–](\d{1,2})(?:[ T](\d{1,2}):(\d{1,2}|[0-9]?[xX]))?(?::\d{2})?\s*\**\s*[—–：:-]/
+
+/** 正文里的绝对时刻（水位终点、取数时刻等），纪要真正发生的时间以它为准 */
+const BODY_DATETIME_RE = /(\d{4})[/\-‑–](\d{1,2})[/\-‑–](\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?/g
+const BODY_CLOCK_RE = /(?<!\d)(\d{1,2}):(\d{2}):(\d{2})(?!\d)/g
+
+function latestBodyTime(body: string, dayStart: number, hintMs: number | null): number {
+  let best = 0
+  const take = (t: number) => {
+    if (!Number.isFinite(t)) return
+    if (t < dayStart || t > dayStart + 36 * 3600_000) return
+    if (t > best) best = t
+  }
+  for (const m of body.matchAll(BODY_DATETIME_RE)) {
+    take(new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], m[6] ? +m[6] : 0).getTime())
+  }
+  // 光秃秃的 20:27:43 没带日期，只认标题钟点前后 3 小时内的——否则会把「水位 11-29 20:31:50」
+  // 这种前一天的钟点当成今天的时刻，整条纪要就被挪到晚上去了。
+  if (hintMs !== null) {
+    for (const m of body.matchAll(BODY_CLOCK_RE)) {
+      const t = dayStart + (+m[1] * 60 + +m[2]) * 60_000 + +m[3] * 1000
+      if (Math.abs(t - hintMs) <= 3 * 3600_000) take(t)
+    }
+  }
+  return best
+}
+
+/** 条目时间：标题钟点打底（20:3x 按 30 分算），再用正文最晚时刻校准 */
+function entryTime(hit: RegExpExecArray, body: string, dayStart: number): number {
+  if (!dayStart) return 0
+  let base = 0
+  if (hit[4]) {
+    const h = Number(hit[4])
+    const raw = hit[5] ?? ''
+    const m = /x/i.test(raw) ? (Number(raw.replace(/x/i, '')) || 0) * 10 : Number(raw || 0)
+    if (h <= 23 && m <= 59) base = dayStart + (h * 60 + m) * 60_000
+  }
+  const bodyMax = latestBodyTime(body, dayStart, base || null)
+  if (!bodyMax) return base || dayStart
+  return base ? Math.max(base, bodyMax) : bodyMax
+}
 
 interface ProjectEntry {
   text: string
@@ -548,11 +580,11 @@ function parseProjectEntries(dir: string): ProjectEntry[] {
       ? PROJECT_BULLET_RE
       : PROJECT_BARE_RE
   const entries: ProjectEntry[] = []
-  let current: { lines: string[]; time: number } | null = null
+  let current: { lines: string[]; day: number; hit: RegExpExecArray } | null = null
   const flush = () => {
     if (!current) return
     const text = current.lines.join('\n').trim()
-    if (text) entries.push({ text, timestamp: current.time })
+    if (text) entries.push({ text, timestamp: entryTime(current.hit, text, current.day) })
   }
   for (const line of lines) {
     const hit = matcher.exec(line)
@@ -561,14 +593,8 @@ function parseProjectEntries(dir: string): ProjectEntry[] {
       continue
     }
     flush()
-    const parsed = new Date(
-      Number(hit[1]),
-      Number(hit[2]) - 1,
-      Number(hit[3]),
-      hit[4] ? Number(hit[4]) : 0,
-      hit[5] ? Number(hit[5]) : 0
-    ).getTime()
-    current = { lines: [line.trim()], time: Number.isFinite(parsed) ? parsed : 0 }
+    const day = new Date(Number(hit[1]), Number(hit[2]) - 1, Number(hit[3])).getTime()
+    current = { lines: [line.trim()], day: Number.isFinite(day) ? day : 0, hit }
   }
   flush()
   return entries
@@ -666,18 +692,51 @@ function parseCodebuddy(raw: string): TranscriptMessage[] {
   return items.map((x) => x.msg)
 }
 
-function readRaw(file: string): string {
+function readRaw(file: string, limit = MAX_READ_BYTES): string {
   const st = fs.statSync(file)
-  if (st.size <= MAX_READ_BYTES) return fs.readFileSync(file, 'utf8')
+  if (st.size <= limit) return fs.readFileSync(file, 'utf8')
   const fd = fs.openSync(file, 'r')
   try {
-    const buf = Buffer.alloc(MAX_READ_BYTES)
-    fs.readSync(fd, buf, 0, MAX_READ_BYTES, st.size - MAX_READ_BYTES)
+    const buf = Buffer.alloc(limit)
+    fs.readSync(fd, buf, 0, limit, st.size - limit)
     const raw = buf.toString('utf8')
     return raw.slice(raw.indexOf('\n') + 1) // 丢掉被截断的首行
   } finally {
     fs.closeSync(fd)
   }
+}
+
+/** 单个会话文件只读尾部，按 (size, mtime) 缓存解析结果——几十份文件轮询也不重读 */
+const SESSION_TAIL_BYTES = 2 * 1024 * 1024
+const sessionCache = new Map<string, { size: number; mtime: number; msgs: TranscriptMessage[] }>()
+
+function parseSessionFile(file: string, cli: string): TranscriptMessage[] {
+  let st: fs.Stats
+  try {
+    st = fs.statSync(file)
+  } catch {
+    return []
+  }
+  const key = `${cli}:${file}`
+  const hit = sessionCache.get(key)
+  if (hit && hit.size === st.size && hit.mtime === st.mtimeMs) return hit.msgs
+  let msgs: TranscriptMessage[] = []
+  try {
+    const raw = readRaw(file, SESSION_TAIL_BYTES)
+    msgs =
+      cli === 'codebuddy'
+        ? parseCodebuddy(raw)
+        : cli === 'kimi'
+          ? parseKimi(raw)
+          : cli === 'pi'
+            ? parsePi(raw)
+            : []
+  } catch {
+    msgs = []
+  }
+  if (sessionCache.size > 200) sessionCache.delete(sessionCache.keys().next().value as string)
+  sessionCache.set(key, { size: st.size, mtime: st.mtimeMs, msgs })
+  return msgs
 }
 
 function messageText(m: TranscriptMessage): string {
@@ -747,21 +806,19 @@ export async function readWesawTranscript(id: string): Promise<WesawTranscriptPa
   }
 
   const bind = readBinding(dir)
-  const resolved = resolveTranscript(dir, bind.cli, bind.sessionId)
-  let session: TranscriptMessage[] = []
-  if (resolved.file) {
-    try {
-      const raw = readRaw(resolved.file)
-      session =
-        resolved.cli === 'codebuddy'
-          ? parseCodebuddy(raw)
-          : resolved.cli === 'kimi'
-            ? parseKimi(raw)
-            : resolved.cli === 'pi'
-              ? parsePi(raw)
-              : []
-    } catch {
-      session = []
+  // 该工作区所有轮次的会话文件都读，按时间去重合并——只取最新一份会漏掉前几轮的问答
+  const resolved = resolveTranscripts(dir, bind.cli, bind.sessionId)
+  const session: TranscriptMessage[] = []
+  const seenMsg = new Set<string>()
+  for (const item of resolved) {
+    if (!item.file) continue
+    for (const m of parseSessionFile(item.file, item.cli)) {
+      const text = messageText(m)
+      if (!text) continue
+      const key = `${m.role}|${(m as unknown as { timestamp?: string | null }).timestamp ?? ''}|${text.length}|${text.slice(0, 120)}`
+      if (seenMsg.has(key)) continue
+      seenMsg.add(key)
+      session.push(m)
     }
   }
 
@@ -784,11 +841,17 @@ export async function readWesawTranscript(id: string): Promise<WesawTranscriptPa
   // 于是只要第二天落了一条新纪要，前一天的回复就全部被判为「已在纪要里」而被吞——
   // 表现为「明明回复了却看不到」（2026-11-30 25民1047 线：20:03 问、20:10 答，
   // 次日纪要一落，那条答就不见了）。
-  const tail = session.filter((m) => {
-    if (m.role !== 'assistant') return false
-    const text = messageText(m)
+  const assistants = session.filter((m) => m.role === 'assistant')
+  const assistantText = assistants.map((m) => normalize(messageText(m)))
+  const tail = assistants.filter((m, i) => {
+    const text = assistantText[i]
     if (!text) return false
-    return !covered(text)
+    // 流式残帧：后面那条把这一条整段装进去了，只留完整的那条
+    for (let j = i + 1; j < assistantText.length; j += 1) {
+      const later = assistantText[j]
+      if (later && later !== text && later.startsWith(text)) return false
+    }
+    return !covered(messageText(m))
   })
   const projectMsgs: TranscriptMessage[] = entries
     .slice()
@@ -808,5 +871,5 @@ export async function readWesawTranscript(id: string): Promise<WesawTranscriptPa
     return ta - tb
   })
 
-  return { exists: messages.length > 0, messages, cli: resolved.cli || undefined }
+  return { exists: messages.length > 0, messages, cli: resolved[0]?.cli || undefined }
 }
