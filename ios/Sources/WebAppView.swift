@@ -62,6 +62,22 @@ struct WebAppView: UIViewRepresentable {
             if theme.wrappedValue != next { theme.wrappedValue = next }
         }
 
+        /// 一级 tab 的落地路径，与前端 router 的 TAB_ROOTS 对应。
+        /// 这些页面自己就是第一层，右滑没有上一页可退——WebKit 会跳过 JS 无手势补的历史项
+        /// （bug 241885：goBack 忽略无用户手势 pushState 的条目），前端挡板在 WKWebView 里拦不住，
+        /// 只能在原生层挡：当前页是 tab 根时取消后退／前进导航。案卷详情（/cases/:id）仍可右滑回列表。
+        private static let tabRoots: Set<String> = [
+            "/", "/history", "/tasks", "/projects", "/cases",
+            "/wesaw", "/processes", "/opc", "/settings",
+        ]
+
+        /// 当前页的 hash 路径（vue-router 用 hash history，路径在 #/cases 里）
+        private func hashPath(of url: URL?) -> String? {
+            guard let fragment = url?.fragment, fragment.hasPrefix("/") else { return nil }
+            let path = fragment.split(separator: "?", maxSplits: 1).first.map(String.init) ?? fragment
+            return path.isEmpty ? "/" : path
+        }
+
         /// 首屏主题由前端 applyTheme 报上来前先把原生对齐（冷启动/刷新时同样不发黑）
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             webView.evaluateJavaScript("document.documentElement.dataset.theme || 'light'") { [weak self] value, _ in
@@ -69,6 +85,23 @@ struct WebAppView: UIViewRepresentable {
                 let next = raw == "dark" ? "dark" : "light"
                 if self.theme.wrappedValue != next { self.theme.wrappedValue = next }
             }
+        }
+
+        /// 拦掉「停在 tab 根再右滑」：否则会退到上一个 tab（会话页）。
+        /// 详情页不是 tab 根，照常放行，右滑回列表。
+        /// 注意：vue-router 的 pushState 不触发导航代理，当前路径只能读 webView.url（它就停在当前页）。
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+        ) {
+            if navigationAction.navigationType == .backForward,
+               let path = hashPath(of: webView.url),
+               Self.tabRoots.contains(path) {
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {

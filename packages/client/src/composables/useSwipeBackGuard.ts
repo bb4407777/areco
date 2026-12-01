@@ -29,6 +29,11 @@ const TAB_ROOTS = new Set([
 ])
 
 export function useSwipeBackGuard(router: Router): void {
+  // iOS 壳里没用：WebKit 的 goBack 会跳过无用户手势 pushState 补的条目（bug 241885），
+  // 手势直接落到上一个 tab。壳里改由原生按 tab 根路径拦导航（WebAppView.swift）。
+  // 这里只给 Safari / PWA 这类真浏览器兜底。
+  if ((window as unknown as { webkit?: { messageHandlers?: Record<string, unknown> } }).webkit?.messageHandlers?.arecoTheme) return
+
   const ui = useUiStore()
 
   const arm = (): void => {
