@@ -95,11 +95,13 @@ struct WebAppView: UIViewRepresentable {
             decidePolicyFor navigationAction: WKNavigationAction,
             decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
         ) {
-            if navigationAction.navigationType == .backForward,
-               let path = hashPath(of: webView.url),
-               Self.tabRoots.contains(path) {
-                decisionHandler(.cancel)
-                return
+            if navigationAction.navigationType == .backForward {
+                // 以「现在停在哪一页」判断，别拿目标 URL：详情回列表要放行
+                let path = hashPath(of: webView.backForwardList.currentItem?.url) ?? hashPath(of: webView.url)
+                if let path, Self.tabRoots.contains(path) {
+                    decisionHandler(.cancel)
+                    return
+                }
             }
             decisionHandler(.allow)
         }
