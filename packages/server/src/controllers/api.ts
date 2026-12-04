@@ -1220,7 +1220,8 @@ export class ApiControllers {
     if (!p) return fail(ctx, 400, 'bad_request', 'path 必填')
     let real: string
     try {
-      real = this.files.resolve(p)
+      // 案卷卡片里的「案卷」路径是目录：这里必须文件/目录都收（此前只收文件，点案卷必报「不是文件」）
+      real = this.files.resolveAny(p)
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       const { status, code } = statusFor(message)

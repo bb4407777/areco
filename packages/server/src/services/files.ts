@@ -103,7 +103,7 @@ export class FileService {
    * 用 realpath 结果与各白名单根做前缀比较——软链指向根外一律落空。
    * config.server.fileRootsUnrestricted = true 时跳过白名单（自担风险，仅限单人完全可信场景）。
    */
-  private resolveExisting(input: string, expected: 'file' | 'directory'): string {
+  private resolveExisting(input: string, expected: 'file' | 'directory' | 'any'): string {
     if (!input || typeof input !== 'string') throw new Error('路径不能为空')
     let p = input.trim()
     if (p.startsWith('~/') || p === '~') p = path.join(os.homedir(), p.slice(1))
@@ -136,6 +136,11 @@ export class FileService {
   /** 项目 Files 绑定目录时复用同一套 realpath + fileRoots 安全边界。 */
   resolveDirectory(input: string): string {
     return this.resolveExisting(input, 'directory')
+  }
+
+  /** 「在 Finder 中打开」用：文件与目录都收（目录开窗、文件 reveal），边界同 resolve。 */
+  resolveAny(input: string): string {
+    return this.resolveExisting(input, 'any')
   }
 
   meta(input: string): FileMeta {

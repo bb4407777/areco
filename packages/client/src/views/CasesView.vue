@@ -568,7 +568,18 @@ onUnmounted(() => {
         </div>
         <div class="fact wide path">
           <span class="fact-label">案卷</span>
-          <span class="fact-value" :title="current.path">{{ current.path.replace(/^\/Users\/[^/]+/, '~') }}</span>
+          <button
+            v-if="!ui.isMobile"
+            type="button"
+            class="fact-value path-link"
+            :title="`${current.path}\n点击在 Finder 中打开`"
+            @click="void openFolder()"
+          >
+            {{ current.path.replace(/^\/Users\/[^/]+/, '~') }}
+          </button>
+          <span v-else class="fact-value" :title="current.path">{{
+            current.path.replace(/^\/Users\/[^/]+/, '~')
+          }}</span>
         </div>
         <div v-if="current.agent" class="fact wide agent-fact">
           <span class="fact-label">跟进 Agent</span>
@@ -1081,6 +1092,30 @@ onUnmounted(() => {
   color: var(--muted);
   font-family: ui-monospace, 'SF Mono', Menlo, monospace;
   font-size: 11px;
+}
+
+/* 案卷路径＝可点入口：点击在 Finder 中打开该案卷夹（caselist 同一套操作） */
+.fact.path .path-link {
+  appearance: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 2px;
+  transition:
+    color 0.15s,
+    text-decoration-color 0.15s;
+}
+
+.fact.path .path-link:hover,
+.fact.path .path-link:focus-visible {
+  color: var(--accent);
+  text-decoration-color: currentColor;
+  outline: none;
 }
 
 .agent-meta {
