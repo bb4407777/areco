@@ -3,7 +3,7 @@
 // 数据源全在服务端 services/opc.ts（只读 ~/skills/opc 与 ~/.hermes/kanban/logs）；
 // 这里只展示与按需拉单张工单的日志尾部，不提供任何写操作。
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { NButton, NInput, NSwitch, useMessage } from 'naive-ui'
 import ChatMessage from '../components/ChatMessage.vue'
 import { api } from '../api'
@@ -22,7 +22,17 @@ import type {
 
 const message = useMessage()
 const ui = useUiStore()
+const route = useRoute()
 const router = useRouter()
+
+/**
+ * 手机单栏把「正在看哪张单/哪个岗」写进路由（/opc/:id）：iOS 壳边缘右滑是历史后退，
+ * 这样退的是「详情 → 轨道列表」这一层；桌面仍本地选中、不动 URL（照 weSaw、案件同一套）。
+ */
+const routeOpcId = computed(() => {
+  const id = route.params.id
+  return (Array.isArray(id) ? id[0] : id) || null
+})
 
 const snap = ref<OpcSnapshot | null>(null)
 const auto = ref(true)
@@ -433,6 +443,8 @@ watch(draft, (v) => {
 
 function selectSession(dept: string): void {
   const id = `${SESS_PREFIX}${dept}`
+  // 手机单栏：进详情记一条历史，边缘右滑才退得回轨道列表（见 routeOpcId 注释）
+  if (ui.isMobile && routeOpcId.value !== id) void router.push(`/opc/${encodeURIComponent(id)}`)
   if (selectedId.value !== id) selectedId.value = id
   draft.value = draftOf(dept)
   stickBottom.value = true
@@ -513,6 +525,7 @@ function openSession(): void {
 }
 
 function select(id: string): void {
+  if (ui.isMobile && routeOpcId.value !== id) void router.push(`/opc/${encodeURIComponent(id)}`)
   if (selectedId.value === id) return
   selectedId.value = id
   transcript.value = null
@@ -520,13 +533,39 @@ function select(id: string): void {
   void loadLog(id)
 }
 
-function back(): void {
+/** 收掉详情、回到轨道列表 */
+function clearDetail(): void {
   selectedId.value = null
   log.value = null
   logError.value = ''
   transcript.value = null
   transcriptError.value = ''
 }
+
+function back(): void {
+  // 手机走页面历史退一层（点左上角与边缘右滑同一效果）；直接进来的（刷新/深链）退回列表页
+  if (ui.isMobile && routeOpcId.value) {
+    if (String(history.state?.back ?? '').startsWith('/opc')) router.back()
+    else void router.replace('/opc')
+    return
+  }
+  clearDetail()
+}
+
+/** 按 id 落地详情：常驻会话要带草稿与对话尾部，工单/跑单只看日志 */
+function openById(id: string): void {
+  if (id.startsWith(SESS_PREFIX)) selectSession(id.slice(SESS_PREFIX.length))
+  else select(id)
+}
+
+// 路由是手机单栏的选中源：右滑/后退到列表就收掉详情，进到某张单/某个岗就打开它
+watch(routeOpcId, (id) => {
+  if (id) {
+    if (id !== selectedId.value) openById(id)
+  } else if (selectedId.value) {
+    clearDetail()
+  }
+})
 
 watch(selectedId, (id) => {
   // 自动刷新后选中项消失（单子已完成掉出在办列表）时，留在详情页不弹回
@@ -553,7 +592,10 @@ function restartTimer(): void {
 }
 
 onMounted(() => {
-  void refresh()
+  // 深链/刷新进来：等快照落地再开详情，常驻会话要按岗查对话尾部
+  void refresh().then(() => {
+    if (routeOpcId.value && routeOpcId.value !== selectedId.value) openById(routeOpcId.value)
+  })
   restartTimer()
 })
 onUnmounted(() => {
