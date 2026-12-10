@@ -21,6 +21,7 @@ const rooms = useRoomsStore(pinia)
 rooms.loadReadState()
 const ui = useUiStore(pinia)
 ui.applyTheme() // mount 前先定主题，防闪白/闪黑
+ui.syncOrientation() // 手机端默认锁竖屏；iOS 壳经 arecoOrientation 桥告知原生
 ui.watchViewport()
 ui.syncFromServer() // 显示开关服务端为 SoT：拉取覆盖本地缓存；失败静默回落 localStorage
 startFrontendUpdateWatcher({

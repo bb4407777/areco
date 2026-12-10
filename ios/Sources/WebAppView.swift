@@ -20,6 +20,7 @@ struct WebAppView: UIViewRepresentable {
         config.mediaTypesRequiringUserActionForPlayback = []
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         config.userContentController.add(context.coordinator, name: "arecoTheme")
+        config.userContentController.add(OrientationBridge.shared, name: OrientationBridge.messageName)
         config.userContentController.add(AudioBridge.shared, name: AudioBridge.messageName)
         // 默认 websiteDataStore = .default()，登录 cookie 落盘，杀掉 App 再开仍是登录态
         let webView = WKWebView(frame: .zero, configuration: config)
@@ -41,6 +42,7 @@ struct WebAppView: UIViewRepresentable {
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "arecoTheme")
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: OrientationBridge.messageName)
         webView.configuration.userContentController.removeScriptMessageHandler(forName: AudioBridge.messageName)
     }
 

@@ -499,6 +499,13 @@ function clearLog() {
         </div>
         <n-switch :value="ui.theme === 'dark'" @update:value="(v: boolean) => ui.setTheme(v ? 'dark' : 'light')" />
       </div>
+      <div v-if="ui.isTouch" class="pref-row">
+        <div>
+          <div class="pref-label">允许横屏</div>
+          <div class="pref-hint">默认关闭，手机端始终竖屏、转手机不跟着横过来；打开后随手机方向旋转。iOS App 直接生效，浏览器受系统限制</div>
+        </div>
+        <n-switch :value="ui.allowLandscape" @update:value="ui.setAllowLandscape" />
+      </div>
     </n-card>
 
     <n-card size="small" class="block">

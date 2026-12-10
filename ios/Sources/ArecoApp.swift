@@ -3,6 +3,8 @@ import SwiftUI
 
 @main
 struct ArecoApp: App {
+    /// 全局只回 portrait / allButUpsideDown 两个掩码，由设置页「允许横屏」决定（默认锁竖屏）
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var store = ServerStore()
     @Environment(\.scenePhase) private var scenePhase
     /// 网页当前主题：前端 applyTheme 经 arecoTheme 桥回传。原生外观（状态栏、键盘、设置页、底色）
@@ -30,8 +32,17 @@ struct ArecoApp: App {
     }
 }
 
-enum AppAudioSession {
-    /// WKWebView 里的音频默认走 ambient，iPhone 侧边静音开关一拨就没声；
+/// 屏幕方向总闸：网页「允许横屏」开关经 OrientationBridge 改静态值，系统每次询方向都读这里。
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        supportedInterfaceOrientationsFor window: UIWindow?
+    ) -> UIInterfaceOrientationMask {
+        OrientationControl.mask
+    }
+}
+
+enum AppAudioSession {    /// WKWebView 里的音频默认走 ambient，iPhone 侧边静音开关一拨就没声；
     /// playback 类别不受静音键影响，播报在静音模式下也能出声。
     static func apply() {
         let session = AVAudioSession.sharedInstance()

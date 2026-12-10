@@ -2,6 +2,7 @@
 import { defineStore } from 'pinia'
 import { getUiPrefs, putUiPrefs } from '../api'
 import { syncNativeAudioConfig } from '../audio/nativePlayer'
+import { applyOrientation } from '../utils/orientation'
 
 const LS_KEY = 'areco-ui'
 // 改名前的旧键，读不到新键时迁移一次
@@ -32,12 +33,14 @@ interface UiPrefs {
   showProcesses: boolean
   /** iOS 壳：锁屏/切后台是否继续播报（关掉就退到前台才出声）。本机偏好，不同步服务端 */
   backgroundAudio: boolean
+  /** 手机端是否允许横屏：默认关 = 始终竖屏，打开后随手机旋转。本机偏好，不同步服务端 */
+  allowLandscape: boolean
   /** 新建会话表单形态：role = 只选 Worker/Thinker（默认）；template = 旧模板下拉。
    *  服务端 SoT（GET/PUT /api/ui/prefs），跨浏览器/设备生效；缺省回落 'role' */
   spawnMode: 'role' | 'template'
 }
 
-const DEFAULT_PREFS: UiPrefs = { fontSize: 13, recentCwds: [], promptHistory: [], theme: 'light', sessionView: 'chat', showThinking: false, showToolUse: false, showToolResult: false, showTasks: true, showProjects: true, showProcesses: false, spawnMode: 'template', backgroundAudio: true }
+const DEFAULT_PREFS: UiPrefs = { fontSize: 13, recentCwds: [], promptHistory: [], theme: 'light', sessionView: 'chat', showThinking: false, showToolUse: false, showToolResult: false, showTasks: true, showProjects: true, showProcesses: false, spawnMode: 'template', backgroundAudio: true, allowLandscape: false }
 
 function load(): UiPrefs {
   try {
@@ -63,8 +66,8 @@ export const useUiStore = defineStore('ui', {
   },
   actions: {
     persist() {
-      const { fontSize, recentCwds, promptHistory, theme, sessionView, showThinking, showToolUse, showToolResult, showTasks, showProjects, showProcesses, spawnMode, backgroundAudio } = this
-      localStorage.setItem(LS_KEY, JSON.stringify({ fontSize, recentCwds, promptHistory, theme, sessionView, showThinking, showToolUse, showToolResult, showTasks, showProjects, showProcesses, spawnMode, backgroundAudio }))
+      const { fontSize, recentCwds, promptHistory, theme, sessionView, showThinking, showToolUse, showToolResult, showTasks, showProjects, showProcesses, spawnMode, backgroundAudio, allowLandscape } = this
+      localStorage.setItem(LS_KEY, JSON.stringify({ fontSize, recentCwds, promptHistory, theme, sessionView, showThinking, showToolUse, showToolResult, showTasks, showProjects, showProcesses, spawnMode, backgroundAudio, allowLandscape }))
     },
     setSessionView(mode: SessionViewMode) {
       this.sessionView = mode
@@ -105,6 +108,16 @@ export const useUiStore = defineStore('ui', {
       this.backgroundAudio = v
       this.persist()
       syncNativeAudioConfig(v)
+    },
+    /** 手机端横屏开关：存本机并立刻通知原生/浏览器锁或解锁方向 */
+    setAllowLandscape(v: boolean) {
+      this.allowLandscape = v
+      this.persist()
+      applyOrientation(v)
+    },
+    /** 启动时按本机偏好把方向锁上（默认关 = 竖屏） */
+    syncOrientation() {
+      applyOrientation(this.allowLandscape)
     },
     /** fire-and-forget 把显示开关写回服务端（SoT）；失败静默——localStorage 已是完整缓存 */
     pushShowPrefs(prefs: Partial<Record<'showThinking' | 'showToolUse' | 'showToolResult' | 'showTasks' | 'showProjects' | 'showProcesses', boolean | null>>) {
