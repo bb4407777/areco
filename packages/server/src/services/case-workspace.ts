@@ -1,13 +1,14 @@
-// 案件工作区（2026-11-24 高律师定）：desktop 上的案件文件夹为主工作区。
+// 案件工作区（2026-11-26 高律师定）：案件清单取 caselist 全量索引。
 //
 // 「案件」tab 不复刻 caselist 看板，只做两件事：
-//   ① 把 ~/Desktop 各案件根下的文件夹列出来（民事／刑事／非诉／代立案／咨询…），
-//      元信息优先取案卷 readme 的 frontmatter 与「案件卡片」表，缺件时退回文件夹名；
+//   ① 列出 caselist `~/skills/caselist/data/cases.json` 的全部案件（Desktop 在办＋
+//      Documents 两所旧档，含已结案）；Desktop 各案件根下还没进索引的新文件夹作补充，
+//      元信息取索引字段，索引没有的才读案卷 readme／文件夹名；
 //   ② 每个案卷可绑定一个 areco 会话当跟进 agent（data/case-agents.json 落盘），
 //      没显式绑定时按会话 cwd 自动认领该案卷下最近的会话——在案卷目录里开的 agent
 //      天然就是该案 agent，不要求先来这里登记。
 //
-// 原则：文件系统是事实源（案卷目录存不存在当不当案件看它），README 只提供展示字段；
+// 原则：案件有无以 caselist 索引为准，索引滞后的新案由目录扫描补位；README 只提供展示字段；
 // 绑定表是 areco 自己的偏好，不进案卷、不改 README。
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -22,6 +23,8 @@ const log = createLogger('case-workspace')
 const DESKTOP = path.join(os.homedir(), 'Desktop')
 const CATALOG_PATH = path.join(DATA_DIR, 'project-catalog.json')
 const BINDINGS_PATH = path.join(DATA_DIR, 'case-agents.json')
+/** 案件全量索引（caselist 唯一重建入口 build_index.py 产出） */
+const CASELIST_PATH = path.join(os.homedir(), 'skills/caselist/data/cases.json')
 
 /** 案件夹判定：有这几个文件之一即算一个案卷工作区（两件套缺 readme 的占位夹也要列） */
 const CASE_MARKERS = ['readme.md', 'README.md', 'file.md', 'project.md', 'PROJECT.md']
@@ -73,6 +76,8 @@ export interface CaseEntry {
   path: string
   folder: string
   category: string
+  /** 所别（五邑所／芙蓉所／泉胜所），跨所同号靠它消歧 */
+  firm: string
   /** 律所内部案号（25民0467 / 26咨1126），取自 readme 或文件夹名前缀 */
   code: string
   /** 当事人段：傅嘉vs中交第四航务工程局有限公司 */
@@ -105,6 +110,7 @@ interface RootSpec {
 }
 
 interface CaseMeta {
+  firm: string
   code: string
   name: string
   cause: string
@@ -260,7 +266,8 @@ function cardOf(text: string): Record<string, string> {
 }
 
 function parseFolderName(folder: string): Pick<CaseMeta, 'code' | 'name' | 'cause' | 'stages'> {
-  const m = folder.match(/^(\d{2}[民刑非代咨仲执行]\d{3,5})/)
+  // 案号整体取到分案号（24民0396-1）：`-1` 属于案号，不能落到当事人段
+  const m = folder.match(/^(\d{2}[民刑非代咨仲执行]\d{3,5}(?:-\d+)?)/)
   const code = m?.[1] ?? ''
   const rest = code ? folder.slice(code.length) : folder
   const parens = [...rest.matchAll(/[（(]([^）)]+)[）)]/g)].map((x) => x[1].trim())
@@ -300,8 +307,9 @@ function metaOf(casePath: string, folder: string): CaseMeta {
   const parties = fm ? partiesOf(fm) : { client: '', opponent: '' }
 
   const meta: Omit<CaseMeta, 'updatedAt'> = {
+    firm: '',
     code: scalar(fm, 'internalCode') || byFolder.code,
-    name: byFolder.name,
+    name: folder,
     cause: card['案由'] || byFolder.cause,
     stages: byFolder.stages,
     client: card['委托人'] || parties.client,
@@ -328,9 +336,130 @@ export function caseIdOf(casePath: string): string {
 
 // ---- 扫描 ----
 
-function scanCases(): CaseEntry[] {
-  const now = Date.now()
-  if (scanCache && now - scanCache.at < SCAN_TTL_MS) return scanCache.cases
+interface CaselistRecord {
+  case_no?: string
+  title?: string
+  people?: Array<{ name?: string; role?: string }>
+  tags?: string[]
+  status?: string
+  category_label?: string
+  firm?: string
+  updated_at?: string
+  engagementScope?: { stages?: string[]; raw?: string }
+  path?: string
+  abs_path?: string
+}
+
+let caselistCache: { mtimeMs: number; size: number; cases: CaseEntry[] } | null = null
+
+function dayMs(value: string | undefined): number {
+  const m = (value ?? '').match(/^(\d{4})-(\d{2})-(\d{2})/)
+  if (!m) return 0
+  const t = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime()
+  return Number.isNaN(t) ? 0 : t
+}
+
+function dirMtime(dir: string): number {
+  try {
+    return fs.statSync(dir).mtimeMs
+  } catch {
+    return 0
+  }
+}
+
+/** 标题括号里非阶段词的那一段当案由（文件夹名解析不到的补充） */
+function causeOfTitle(title: string): string {
+  const parens = [...title.matchAll(/[（(]([^）)]+)[）)]/g)].map((x) => x[1].trim())
+  return parens.find((p) => !STAGE_WORDS.has(p)) ?? ''
+}
+
+/** 索引 tags 里排除分类/阶段/状态词后，最后一项多半是案由（典当纠纷、民间借贷…） */
+const TAG_NOT_CAUSE = new Set([
+  ...STAGE_WORDS,
+  '民事',
+  '刑事',
+  '非诉',
+  '代立案',
+  '顾问',
+  '专项',
+  '公共',
+  '执行中',
+  '已结案',
+  '结案',
+  '归档',
+  '待归档',
+])
+
+function causeOfTags(tags: string[] | undefined): string {
+  const rest = (tags ?? []).map((t) => t.trim()).filter((t) => t && !TAG_NOT_CAUSE.has(t))
+  return rest.length ? rest[rest.length - 1] : ''
+}
+
+function entryOfRecord(rec: CaselistRecord): CaseEntry | null {
+  const abs = (rec.abs_path || (rec.path ? path.join(os.homedir(), rec.path) : '')).trim()
+  if (!abs) return null
+  const folder = path.basename(abs)
+  const byFolder = parseFolderName(folder)
+  const title = (rec.title ?? '').trim()
+  const people = rec.people ?? []
+  const namesOf = (role: string): string =>
+    people
+      .filter((p) => (p.role ?? '').toLowerCase() === role)
+      .map((p) => (p.name ?? '').trim())
+      .filter(Boolean)
+      .join('、')
+  const stages = byFolder.stages.length ? byFolder.stages : (rec.engagementScope?.stages ?? [])
+  const updatedAt = dayMs(rec.updated_at) || dirMtime(abs)
+  return {
+    id: caseIdOf(abs),
+    path: abs,
+    folder,
+    category: rec.category_label || '其他',
+    firm: rec.firm ?? '',
+    code: rec.case_no || byFolder.code,
+    name: folder,
+    cause: byFolder.cause || causeOfTitle(title) || causeOfTags(rec.tags),
+    stages,
+    client: namesOf('client'),
+    opponent: namesOf('opposing'),
+    status: rec.status ?? '',
+    matterType: rec.category_label ?? '',
+    authorization: rec.engagementScope?.raw ?? '',
+    updatedAt,
+    updatedLabel: fmtDay(updatedAt),
+    agent: null,
+  }
+}
+
+/** caselist 全量案件；文件按 mtime+size 缓存，索引一重建下个请求就换新 */
+function scanCaselist(): CaseEntry[] {
+  let st: fs.Stats
+  try {
+    st = fs.statSync(CASELIST_PATH)
+  } catch {
+    return []
+  }
+  if (caselistCache && caselistCache.mtimeMs === st.mtimeMs && caselistCache.size === st.size) {
+    return caselistCache.cases
+  }
+  try {
+    const raw = JSON.parse(fs.readFileSync(CASELIST_PATH, 'utf8')) as CaselistRecord[]
+    const byPath = new Map<string, CaseEntry>()
+    for (const rec of Array.isArray(raw) ? raw : []) {
+      const entry = entryOfRecord(rec)
+      if (entry) byPath.set(path.resolve(entry.path), entry)
+    }
+    const cases = [...byPath.values()]
+    caselistCache = { mtimeMs: st.mtimeMs, size: st.size, cases }
+    return cases
+  } catch (err) {
+    log.warn(`读 caselist 索引失败：${err instanceof Error ? err.message : String(err)}`)
+    return caselistCache?.cases ?? []
+  }
+}
+
+/** Desktop 各案件根下还没进索引的新案卷（索引重建前的空窗期靠它兜底） */
+function scanDesktopRoots(): CaseEntry[] {
   const out: CaseEntry[] = []
   for (const root of roots()) {
     let entries: fs.Dirent[] = []
@@ -357,6 +486,15 @@ function scanCases(): CaseEntry[] {
       })
     }
   }
+  return out
+}
+
+function scanCases(): CaseEntry[] {
+  const now = Date.now()
+  if (scanCache && now - scanCache.at < SCAN_TTL_MS) return scanCache.cases
+  const indexed = scanCaselist()
+  const seen = new Set(indexed.map((c) => path.resolve(c.path)))
+  const out = [...indexed, ...scanDesktopRoots().filter((c) => !seen.has(path.resolve(c.path)))]
   out.sort((a, b) => b.updatedAt - a.updatedAt || a.folder.localeCompare(b.folder, 'zh-Hans-CN'))
   scanCache = { at: now, cases: out }
   return out
