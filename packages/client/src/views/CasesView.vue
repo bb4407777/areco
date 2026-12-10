@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// 案件（caselist）：桌面案件文件夹为主工作区，照 weSaw 板块的两栏版式——
-// 左列是案卷（按案件根分类、可搜案号/当事人/案由），右列是该案的跟进 agent 对话。
+// 案件（caselist）：清单取 caselist 全量索引（Desktop 在办＋Documents 旧档），照 weSaw 板块的
+// 两栏版式——左列是案卷（按分类、可搜案号/当事人/案由），右列是该案的跟进 agent 对话。
 //
 // 每个案卷最多绑一个 agent：没绑时可在本页新建（cwd 就是案卷目录）或把已有会话绑过来；
 // 没显式绑定但某个会话的 cwd 落在该案卷里时自动认领（在案卷里开的 agent 天然属于本案）。
@@ -34,6 +34,7 @@ interface CaseEntry {
   path: string
   folder: string
   category: string
+  firm: string
   code: string
   name: string
   cause: string
@@ -369,13 +370,20 @@ const canAssign = computed(() =>
   assignMode.value === 'new' ? !!assignTemplate.value : !!assignSession.value
 )
 
+// 委托人栏常写成「未定（伤者＝黎杏兰…）」这类长备注，会话名只取人名，取不到退回当事人名
+function clientShort(client: string, fallback: string): string {
+  const head = (client || '').split(/[（(；;，,、\s]/)[0].trim()
+  if (!head || /^(未定|待定|无|不详|-)$/.test(head)) return fallback
+  return head
+}
+
 function openAssign(): void {
   const c = current.value
   if (!c) return
   assignMode.value = 'new'
   assignTemplate.value = store.enabledTemplates.find((t) => !SHELLS.has(t.command.split('/').pop() ?? ''))?.id ?? null
   assignSession.value = null
-  assignName.value = `${c.code} ${c.client || c.name}`.trim().slice(0, 40)
+  assignName.value = `${c.code} ${clientShort(c.client, c.name)}`.trim()
   assignOpen.value = true
 }
 
@@ -553,6 +561,10 @@ onUnmounted(() => {
         <div class="fact">
           <span class="fact-label">对方</span>
           <span class="fact-value">{{ current.opponent || '—' }}</span>
+        </div>
+        <div class="fact">
+          <span class="fact-label">所别</span>
+          <span class="fact-value">{{ current.firm || '—' }}</span>
         </div>
         <div class="fact">
           <span class="fact-label">案由</span>
