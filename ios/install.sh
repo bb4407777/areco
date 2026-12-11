@@ -23,6 +23,23 @@ if ! xcrun xcdevice list --timeout 5 2>/dev/null | grep -q "$DEVICE"; then
   exit 1
 fi
 
+# 每次装都强制换新描述文件（2026-12-11 高律师「以后都要续期」）：
+# -allowProvisioningUpdates 只在 profile 过期/失效时才续，仍有效的会原样复用，装完可能只剩两三天。
+# 先把本 app 的旧 profile 挪进单份备份槽，逼 Apple 重新签发满 7 天。
+PROFILE_DIR="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+PROFILE_BACKUP="$HOME/Library/Caches/agent-tmp/areco-profile-backup"
+if [ -d "$PROFILE_DIR" ]; then
+  for p in "$PROFILE_DIR"/*.mobileprovision; do
+    [ -e "$p" ] || continue
+    if security cms -D -i "$p" 2>/dev/null | grep -q "$BUNDLE"; then
+      mkdir -p "$PROFILE_BACKUP"
+      rm -f "$PROFILE_BACKUP"/*.mobileprovision 2>/dev/null || true
+      mv "$p" "$PROFILE_BACKUP/"
+      echo "旧描述文件已挪走，重新签发：$(basename "$p")"
+    fi
+  done
+fi
+
 # generic 目标不依赖设备可用性：锁屏也能构建，装的时候才需要解锁
 xcodebuild -project Areco.xcodeproj -scheme Areco \
   -destination 'generic/platform=iOS' \

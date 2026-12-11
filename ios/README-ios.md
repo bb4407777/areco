@@ -19,7 +19,9 @@
    勾「Connect via network」，拔线。同一 Wi-Fi 下设备名旁出现网络标记，⌘R 直接无线安装。
 
 命令行（本机已配对）：**每次装都重签**，一条命令走完。
-`install.sh` 先 `xcodebuild -allowProvisioningUpdates` 续一张 7 天签名、打印到期时间，再按系统版本装上去并启动：
+`install.sh` 先把 `cn.gao.areco` 的旧描述文件挪进备份槽、再 `xcodebuild -allowProvisioningUpdates` 让 Apple 重新签发，
+这样每次都是**满 7 天**（只在过期时才续的话，Apple 会原样复用旧 profile，装完可能只剩两三天）；
+构建后打印到期时间，再按系统版本装上去并启动：
 iOS 17+ 走 `devicectl`，iOS 16 及以下走 `ios-deploy`（`ios-deploy` 在 iOS 18 上会卡在 lldb 连接，别用）。
 个人签过期后直接装旧包白装，所以别绕开这一步。
 
