@@ -4,6 +4,16 @@
 
 ## 工作纪要
 
+### 2026-12-15 微信栏数据源：cc-connect 会话存档 → weSaw 6131（高律师报「linger 桥不是实时同步，会有延迟」）
+- **起因**：cc-connect 的 CodeBuddy 项目现挂 Linger 桥（`linger-acp-bridge.mjs`、`LINGER_ASYNC=1`），微信消息要等桥转一圈才进存档，座舱看到的永远落后一截；weSaw 直读微信库，落库即见。
+- **唯一识别号**：weSaw 会话 md5 `40690434d2f39f2df95cb4bded1b73cb`（m_nsUsrName `mmo9cq8025-8R_AChlaH0eD-KhWwuk@weclaw`，昵称 DeepSeek）。两种写法都能喂 `/chatlog?talker=`。「Linger」在微信侧没有独立会话号——它是 cc-connect 背后回答的桥，微信里的对话对象就是上面这个「DeepSeek」。两边同一条会话已互证（用户消息时间戳逐条一致）。
+- **改法**：`services/weixin-sessions.ts` 整体重写为读 weSaw 6131（token 同 `services/wesaw.ts`）；会话清单默认只挂 DeepSeek，可由 `ARECO_WESAW_WEIXIN_TALKERS` 覆盖；图片/文件/语音出占位（文件带原名）；搜索走 weSaw 知识库 FTS5。
+- **weSaw 取数口径（实测踩坑）**：只有 `time` 参数生效，`startTime/endTime` 独立参数被忽略；`time` 只吃 epoch（自该时刻起不限上界）与 `YYYY-MM-DD/HH:MM~...` 闭区间（端点含整分钟），`epoch~epoch` 被 400 拒；同一窗口只回「最新 N 条」，故往前翻页要主体段上界压到上一分钟、边界分钟另取一次（否则更晚的消息吃掉取数额度，滤完就空）。
+- **契约**：游标从条序号改 epoch 毫秒——`cursor=0` 首载 / `cursor≥1e11` 增量 / `before=<ms>` 更早一页 / `at=<ms>` 命中窗口；旧版小整数游标当首载处理。前端：首载不再整段翻完（weSaw 侧 5000+ 条），改滚顶自动翻更早一页并保视口；搜索命中按时刻取窗口落位；自动播报与 iOS 壳交接游标都改毫秒（壳只当不透明 token，Swift 侧无需改）。
+- **验证**：新增单测 9 例（假 weSaw 复刻真实 time 口径）全绿；全量 361 通过 0 失败；typecheck 0 错；build 过。真接口实跑：清单 DeepSeek（最后消息 22:02:02）、首载 5 条、更早一页 5 条（21:51:50…21:52:17）、再往前 5 条（21:46:40…21:51:12）、增量 5 条、命中窗口 97 条、搜索命中 1 条，全程 945ms。档案 `data/handoff/2026-12-15-weixin-source-wesaw.md`。
+- **部署**：服务端 dist 需重启 8790（`com.areco`）才生效——按仓规不自己重启，只出包；前端 dist 刷新即生效。依赖 weSaw app 在跑（6131），未跑时微信栏报「weSaw 本地接口不可达」。
+- **未办**：图片/文件只出占位不出字节；会话总条数没做（列表 messageCount=null）；同一分钟内的边界翻页靠两次查询拼回。
+
 ### 2026-11-20 weSaw 页加「自动跟进／已停止」开关（高律师令，两处落点）
 - **令**：「在 areco 的 weSaw 里面加上 weSaw 里面的『自动跟进／已停止』的按钮到发送上面；weSaw 的 agent 对话那边也是放到发送上面」。
 - **改法**：areco `WesawView` 的 composer 右侧改为纵向列（开关在上、发送在下），开关走新端点 `GET/POST /api/wesaw/sessions/:id/autowake` 转 weSaw 6131；weSaw 侧把开关的读写从 IPC handler 抽成模块级函数，新增 `GET/POST /api/v1/agent_autowake` 与注入桥，对话栏那颗按钮从工具栏挪进输入行右侧（`.agent-chat-send-col`）。

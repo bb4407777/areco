@@ -1,5 +1,9 @@
 <script setup lang="ts">
-// 微信会话（只读）：读 cc-connect 会话存档里 user_sessions=weixin: 的会话。
+// 微信会话（只读）：读 weSaw 本地接口，直读微信原始消息（2026-12-15 改）。
+// 数据源沿革：cc-connect 会话存档 → weSaw 6131。cc-connect 的 linger 桥不是实时同步，
+// 微信里新到的消息要等桥转发一圈才进存档，座舱看到的永远落后一截；weSaw 直读微信库，
+// 消息落库即见。服务端契约与游标口径见 services/weixin-sessions.ts（游标＝epoch 毫秒，
+// 不是条序号：weSaw 没有全局序号）。
 // 消「微信与 areco 割裂」的看得见那一半——此前微信侧能派活给 areco，
 // 反过来在座舱里看不到微信在聊什么、派活的上下文是什么。
 // 无侧栏（2026-08-04 高律师定「点微信直接就显示会话」）：微信那些「会话」不是不同的对话——
@@ -31,7 +35,8 @@ interface WeixinSessionRow {
   startedAt: number | null
   endedAt: number | null
   endReason: string | null
-  messageCount: number
+  /** 会话消息总数：weSaw 侧不直给，为 null */
+  messageCount: number | null
   chatType: string | null
 }
 interface WeixinListPage {
@@ -49,15 +54,18 @@ interface WxPart {
 interface WxMsg {
   role: string
   parts?: WxPart[]
+  /** weSaw 消息 id：合并新旧消息时按它去重 */
+  id?: string
   /** 服务端给的是 ISO 字符串；早期版本给秒/毫秒数字，两种都要吃 */
   timestamp?: number | string | null
 }
 interface WxTranscriptPage {
   exists: boolean
   messages: WxMsg[]
+  /** 最新一条的 epoch 毫秒（增量游标） */
   cursor: number
   hasMore: boolean
-  /** 本页起始字节（向前翻页用 before=start） */
+  /** 本页最旧一条的 epoch 毫秒（向前翻页用 before=start） */
   start?: number
 }
 /** 服务端 /api/weixin/search 的命中行 */
@@ -76,7 +84,6 @@ const message = useMessage()
 const speech = useSpeechStore()
 
 const rows = ref<WeixinSessionRow[]>([])
-const total = ref(0)
 const loading = ref(true)
 const selected = ref<string | null>(null)
 
@@ -84,13 +91,16 @@ const msgs = ref<WxMsg[]>([])
 const msgLoading = ref(false)
 const msgHasMore = ref(false)
 const scroller = ref<HTMLElement | null>(null)
+/** 增量游标：已载最新一条的 epoch 毫秒（服务端游标＝时间戳，不是条序号） */
 let cursor = 0
+/** 已载最旧一条的 epoch 毫秒：向上翻页的锚（before=它） */
+let oldestTs = 0
 
 const current = computed(() => rows.value.find((r) => r.id === selected.value) ?? null)
-/** 下拉选项：标题（无题回落 id 前缀）+ 消息数，label 参与 naive 的 filterable 搜索 */
+/** 下拉选项：标题（无题回落 id 前缀）+ 最后消息时间 */
 const options = computed(() =>
   rows.value.map((r) => ({
-    label: `${r.title || r.id.slice(0, 15)}　·　${r.messageCount} 条`,
+    label: `${r.title || r.id.slice(0, 15)}　·　最后消息 ${fmtTime(r.endedAt)}`,
     value: r.id,
   }))
 )
@@ -182,28 +192,28 @@ async function doSearch() {
   }
 }
 
-/** 跳到指定命中：切换会话（如有）→ 确保全加载 → 精确定位消息 → 滚动到关键词 */
+/** 跳到指定命中：切换会话（如有）→ 命中不在屏上就按时刻拉窗口 → 精确定位 → 滚动到关键词 */
 async function gotoHit(h: WxSearchHit) {
   if (h.sessionId !== selected.value) {
     await openSession(h.sessionId)
   }
-  // 全量加载确保目标消息已加载（openSession 已全量加载，这里兜底）
-  while (msgHasMore.value) await loadMoreMsgs()
+  // 命中多半不在当前这一页：按命中时刻拉一个前后窗口并进屏（不再整段翻历史）
+  if (h.timestamp && !loadedNear(h.timestamp)) {
+    await loadWindowAround(h.timestamp)
+  }
 
-  // 精确定位：timestamp（±1s）+ role + 正文（只看 text part，排除工具段）含关键词
+  // 精确定位：timestamp（±2s）+ 正文（只看 text part，排除工具段）含关键词
   const targetTs = h.timestamp
   const kw = lastQ.toLowerCase()
-  const expectedRole = h.role === 'assistant' ? 'assistant' : 'user'
   let bestIdx = -1
   for (let i = 0; i < chatMsgs.value.length; i++) {
     const m = chatMsgs.value[i]
-    if (m.role !== expectedRole) continue
     // 只取 text part（跳过 tool_use/tool_result —— 工具折叠块不算对话正文）
     const textParts = m.parts.filter((p) => p.kind === 'text')
     if (!textParts.length) continue
     if (targetTs && m.timestamp) {
       const diff = Math.abs(new Date(m.timestamp).getTime() - targetTs)
-      if (diff > 1000) continue
+      if (diff > 2000) continue
     }
     if (kw) {
       const text = textParts.map((p) => p.text).join('\n').toLowerCase()
@@ -212,9 +222,44 @@ async function gotoHit(h: WxSearchHit) {
     bestIdx = i
     break // 第一个匹配就取
   }
+  // 关键词对不上（检索片段与气泡正文可能差一截）时，退化成按时刻定位
+  if (bestIdx < 0 && targetTs) {
+    for (let i = 0; i < chatMsgs.value.length; i++) {
+      const m = chatMsgs.value[i]
+      if (!m.timestamp) continue
+      if (Math.abs(new Date(m.timestamp).getTime() - targetTs) <= 2000) {
+        bestIdx = i
+        break
+      }
+    }
+  }
   currentHitIdx.value = bestIdx
   await nextTick()
   await scrollToCurrentHit()
+}
+
+/** 命中时刻附近是否已在屏上（±2s） */
+function loadedNear(ts: number): boolean {
+  return msgs.value.some((m) => {
+    const ms = m.timestamp ? toMs(m.timestamp) : 0
+    return ms > 0 && Math.abs(ms - ts) <= 2000
+  })
+}
+
+/** 按命中时刻拉一个前后窗口并进屏（搜索跳转不必整段翻历史） */
+async function loadWindowAround(ts: number) {
+  const id = selected.value
+  if (!id) return
+  try {
+    const page = await api.get<WxTranscriptPage>(
+      `/api/weixin/sessions/${encodeURIComponent(id)}/transcript?at=${ts}`,
+    )
+    msgs.value = mergeMsgs(msgs.value, page.messages)
+    if (typeof page.cursor === 'number' && page.cursor > cursor) cursor = page.cursor
+    if (typeof page.start === 'number' && (!oldestTs || page.start < oldestTs)) oldestTs = page.start
+  } catch {
+    // 窗口取不到就靠现有页定位，不打断查找
+  }
 }
 
 function nextFrame(): Promise<void> {
@@ -297,7 +342,6 @@ async function load() {
   try {
     const page = await api.get<WeixinListPage>(`/api/weixin/sessions?limit=${ALL}&offset=0`)
     rows.value = page.sessions
-    total.value = page.total
     // 直接展开最近一段：进页面即有内容，不用先点
     if (!selected.value && rows.value.length) void openSession(rows.value[0].id)
   } catch (err) {
@@ -307,27 +351,42 @@ async function load() {
   }
 }
 
+/** incoming 里还没在 base 里的那些（按 weSaw 消息 id 去重；无 id 的当新的收） */
+function freshMsgs(base: WxMsg[], incoming: WxMsg[]): WxMsg[] {
+  const seen = new Set(base.map((m) => m.id ?? ''))
+  const out: WxMsg[] = []
+  for (const m of incoming) {
+    const k = m.id ?? ''
+    if (k) {
+      if (seen.has(k)) continue
+      seen.add(k)
+    }
+    out.push(m)
+  }
+  return out
+}
+
+/** 合并后按时间升序（服务端各页都是升序，跨页拼接仍按时间排） */
+function mergeMsgs(base: WxMsg[], incoming: WxMsg[]): WxMsg[] {
+  const add = freshMsgs(base, incoming)
+  if (!add.length) return base
+  return [...base, ...add].sort((a, b) => (toMs(a.timestamp ?? 0) || 0) - (toMs(b.timestamp ?? 0) || 0))
+}
+
 async function openSession(id: string) {
   selected.value = id
   currentHitIdx.value = -1
   msgs.value = []
   msgLoading.value = true
   try {
-    // 首页（取最近 80 条）
-    let page = await api.get<WxTranscriptPage>(`/api/weixin/sessions/${encodeURIComponent(id)}/transcript?cursor=0`)
+    // 首载：最近一页（游标＝epoch 毫秒，不是条序号——weSaw 没有全局序号）
+    const page = await api.get<WxTranscriptPage>(
+      `/api/weixin/sessions/${encodeURIComponent(id)}/transcript?cursor=0`,
+    )
     msgs.value = page.messages
     msgHasMore.value = page.hasMore
-    cursor = page.cursor // 模块级 cursor 不随会话切换自动归位，不接上会让 loadMoreMsgs 拿旧游标重复追加
-    // 用 before=start 链式向前翻，直到 hasMore=false（服务端 paginate 的正确用法：
-    // cursor=N 返回的是 slice(N) 不是更早的消息，只有 before=start 才取得到前段）
-    while (msgHasMore.value && typeof page.start === 'number' && page.start > 0) {
-      page = await api.get<WxTranscriptPage>(
-        `/api/weixin/sessions/${encodeURIComponent(id)}/transcript?before=${page.start}`
-      )
-      // earlier messages prepend: 服务端按 id ASC 返回，slice(start,end) 里 end 是上一页 start
-      msgs.value = [...page.messages, ...msgs.value]
-      msgHasMore.value = page.hasMore
-    }
+    cursor = page.cursor // 最新一条的时间戳：增量轮询的水位
+    oldestTs = page.start ?? 0 // 最旧一条的时间戳：向上翻页的锚
     await nextTick()
     if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
   } catch (err) {
@@ -348,21 +407,34 @@ function openFromPicker(id: string) {
   void openSession(id)
 }
 
-async function loadMoreMsgs() {
-  if (!selected.value || !msgHasMore.value) return
+/** 向上翻更早的一页（before＝已载最旧一条的时间戳） */
+async function loadOlderMsgs() {
+  if (!selected.value || !msgHasMore.value || !oldestTs || msgLoading.value) return
+  const box = scroller.value
+  const prevHeight = box?.scrollHeight ?? 0
   msgLoading.value = true
   try {
     const page = await api.get<WxTranscriptPage>(
-      `/api/weixin/sessions/${encodeURIComponent(selected.value)}/transcript?cursor=${cursor}`
+      `/api/weixin/sessions/${encodeURIComponent(selected.value)}/transcript?before=${oldestTs}`,
     )
-    msgs.value = [...msgs.value, ...page.messages]
-    cursor = page.cursor
+    msgs.value = mergeMsgs(msgs.value, page.messages)
     msgHasMore.value = page.hasMore
+    if (typeof page.start === 'number') oldestTs = page.start
+    await nextTick()
+    // 前面插页后按高度差把视口顶回去，别把正在看的那条推出屏
+    if (box) box.scrollTop += box.scrollHeight - prevHeight
   } catch (err) {
-    message.error(`加载更多失败：${(err as Error).message}`)
+    message.error(`加载更早消息失败：${(err as Error).message}`)
   } finally {
     msgLoading.value = false
   }
+}
+
+/** 滚到顶部就翻更早一页（weSaw 侧历史很长，只按需拉） */
+function onScroll() {
+  const box = scroller.value
+  if (!box) return
+  if (box.scrollTop < 120) void loadOlderMsgs()
 }
 
 onMounted(() => {
@@ -397,18 +469,18 @@ function onPageLeave() {
 
 /**
  * 交接游标：只算到「已念完」那条消息。
- * 后台若把游标推到已载条数，原生会跳过网页已取未念的那几条，声音就断了。
+ * 游标是 epoch 毫秒（服务端游标＝时间戳），所以这里给的是最后一条念完的消息时刻。
+ * 后台若把游标推到最后一条，原生会跳过网页已取未念的那几条，声音就断了。
  */
 function handoffCursor(): number {
   const spokenUntil = getWebSpokenUntil()
   if (!spokenUntil) return 0
-  let n = 0
-  for (let i = 0; i < msgs.value.length; i++) {
-    const raw = msgs.value[i].timestamp
-    const ms = raw ? toMs(raw) : 0
-    if (ms > 0 && ms <= spokenUntil) n = i + 1
+  let ts = 0
+  for (const m of msgs.value) {
+    const ms = m.timestamp ? toMs(m.timestamp) : 0
+    if (ms > 0 && ms <= spokenUntil && ms > ts) ts = ms
   }
-  return n
+  return ts
 }
 
 // 播报只服务当前这一屏：换会话或离开本页即停（同会话页/群聊页口径，2026-11-08 令）
@@ -420,8 +492,8 @@ watch(selected, () => {
 })
 
 // ---- 自动播报（2026-11-19 高律师令「加个自动播报的按钮进来微信会话」） ----
-// 微信是外部来消息、没有 WS 推送，靠轮询补：开着时每 5 秒取一次当前会话的新消息（cursor=已载条数，
-// 服务端 slice(cursor) 只回增量），新到的 assistant 正文排进播报队列。只念新消息、不重放历史；
+// 微信是外部来消息、没有 WS 推送，靠轮询补：开着时每 5 秒取一次当前会话的新消息（cursor＝已载最新一条的
+// epoch 毫秒，服务端按时刻只回增量），新到的 assistant 正文排进播报队列。只念新消息、不重放历史；
 // 手动点气泡仍是单条播。离开本页即停轮询（speech.stop 只停声音，定时器单独清）。
 const POLL_MS = 3000
 let autoTimer: number | null = null
@@ -449,14 +521,14 @@ function toggleAutoSpeak() {
   pushWatch()
 }
 
-/** 告诉壳「当前会话 + 已载条数 + 起播时刻」：网页进后台定时器会停，壳据此接着自己轮询 */
-function pushWatch(cursor?: number, takeover?: boolean) {
+/** 告诉壳「当前会话 + 游标 + 起播时刻」：网页进后台定时器会停，壳据此接着自己轮询 */
+function pushWatch(override?: number, takeover?: boolean) {
   const id = selected.value
   const hidden = document.visibilityState === 'hidden'
   syncWxWatch({
     on: !!id && speech.autoEnabled,
     session: id ?? undefined,
-    cursor: cursor ?? (hidden ? handoffCursor() : msgs.value.length),
+    cursor: override ?? (hidden ? handoffCursor() : cursor),
     since: autoSince,
     takeover,
   })
@@ -489,17 +561,21 @@ async function pollNewMessages() {
     const ask = !spokeSyncedWithin(8000)
     const [page] = await Promise.all([
       api.get<WxTranscriptPage>(
-        `/api/weixin/sessions/${encodeURIComponent(id)}/transcript?cursor=${msgs.value.length}`
+        `/api/weixin/sessions/${encodeURIComponent(id)}/transcript?cursor=${cursor}`,
       ),
       ask ? queryNativeSpoken() : Promise.resolve(),
     ])
-    if (id !== selected.value || !page.messages.length) return
+    if (id !== selected.value) return
+    // 游标含边界时刻：同一条会被再带回来一次，按 id 去重后再进屏/进播报队列
+    const fresh = freshMsgs(msgs.value, page.messages)
+    if (!fresh.length) return
     const box = scroller.value
     const nearBottom = !box || box.scrollHeight - box.scrollTop - box.clientHeight < 80
-    msgs.value = [...msgs.value, ...page.messages]
+    msgs.value = mergeMsgs(msgs.value, fresh)
+    if (typeof page.cursor === 'number' && page.cursor > cursor) cursor = page.cursor
     // 后台这段由壳代播过：它报回来的时间戳之前的，补载时只上屏、不再念
     const spokenUntil = getNativeSpokenUntil()
-    for (const m of page.messages) {
+    for (const m of fresh) {
       const tm = toTranscript(m)
       const text = transcriptSpeechText(tm)
       if (!text) continue
@@ -565,7 +641,7 @@ onUnmounted(() => {
         <!-- 模型行 + 自动播报（2026-11-19 高律师令：按钮放模型旁边）；开着才轮询新消息 -->
         <div class="wx-meta">
           <span v-if="current" class="main-sub">
-            {{ current.model }} · {{ fmtTime(current.startedAt) }} · 共 {{ total }} 段
+            {{ current.model || '微信' }} · 最后消息 {{ fmtTime(current.endedAt) }} · 实时读 weSaw
           </span>
           <button
             type="button"
@@ -583,7 +659,7 @@ onUnmounted(() => {
     <NSpin v-if="loading && !msgs.length" class="main-empty" />
     <NEmpty v-else-if="!rows.length" description="没有微信会话" class="main-empty" />
     <NSpin v-else-if="msgLoading && !msgs.length" class="main-empty" />
-    <div v-else ref="scroller" class="msgs">
+    <div v-else ref="scroller" class="msgs" @scroll="onScroll">
       <div
         v-for="(m, i) in chatMsgs"
         :key="i"
