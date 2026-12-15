@@ -10,7 +10,7 @@
 - **改法**：`services/weixin-sessions.ts` 整体重写为读 weSaw 6131（token 同 `services/wesaw.ts`）；会话清单默认只挂 DeepSeek，可由 `ARECO_WESAW_WEIXIN_TALKERS` 覆盖；图片/文件/语音出占位（文件带原名）；搜索走 weSaw 知识库 FTS5。
 - **weSaw 取数口径（实测踩坑）**：只有 `time` 参数生效，`startTime/endTime` 独立参数被忽略；`time` 只吃 epoch（自该时刻起不限上界）与 `YYYY-MM-DD/HH:MM~...` 闭区间（端点含整分钟），`epoch~epoch` 被 400 拒；同一窗口只回「最新 N 条」，故往前翻页要主体段上界压到上一分钟、边界分钟另取一次（否则更晚的消息吃掉取数额度，滤完就空）。
 - **契约**：游标从条序号改 epoch 毫秒——`cursor=0` 首载 / `cursor≥1e11` 增量 / `before=<ms>` 更早一页 / `at=<ms>` 命中窗口；旧版小整数游标当首载处理。前端：首载不再整段翻完（weSaw 侧 5000+ 条），改滚顶自动翻更早一页并保视口；搜索命中按时刻取窗口落位；自动播报与 iOS 壳交接游标都改毫秒（壳只当不透明 token，Swift 侧无需改）。
-- **验证**：新增单测 9 例（假 weSaw 复刻真实 time 口径）全绿；全量 361 通过 0 失败；typecheck 0 错；build 过。真接口实跑：清单 DeepSeek（最后消息 22:02:02）、首载 5 条、更早一页 5 条（21:51:50…21:52:17）、再往前 5 条（21:46:40…21:51:12）、增量 5 条、命中窗口 97 条、搜索命中 1 条，全程 945ms。档案 `data/handoff/2026-12-15-weixin-source-wesaw.md`。
+- **验证**：新增单测 9 例（假 weSaw 复刻真实 time 口径）全绿；全量 361 通过 0 失败；typecheck 0 错；build 过。真接口实跑：清单 DeepSeek（最后消息 22:02:02）、首载 5 条、更早一页 5 条（21:51:50…21:52:17）、再往前 5 条（21:46:40…21:51:12）、增量 5 条、命中窗口 97 条、搜索命中 1 条，全程 945ms。HTTP 层另起临时实例（ARECO_ROOT=/tmp/areco-verify、8799、临时口令，验完即关，未碰生产）复跑：清单 1 条、首载 80 条 hasMore、before 一页 3 条、搜索 1 命中、未知会话 exists:false，全 ok。档案 `data/handoff/2026-12-15-weixin-source-wesaw.md`。
 - **部署**：服务端 dist 需重启 8790（`com.areco`）才生效——按仓规不自己重启，只出包；前端 dist 刷新即生效。依赖 weSaw app 在跑（6131），未跑时微信栏报「weSaw 本地接口不可达」。
 - **未办**：图片/文件只出占位不出字节；会话总条数没做（列表 messageCount=null）；同一分钟内的边界翻页靠两次查询拼回。
 
