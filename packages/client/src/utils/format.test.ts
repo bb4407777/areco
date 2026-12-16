@@ -101,6 +101,20 @@ test('chatCapable：dsh 壳会话可进对话模式（trae-cn 有对话视图入
   assert.equal(sessionEntryPath('s1', dsh, templates, 'terminal'), '/session/s1')
 })
 
+test('chatCapable：模板声明 harness=workbuddy 的包装命令会话可进对话模式（codebuddy-opencode）', () => {
+  const templates: Array<{ id: string; claudeHome?: string; harness?: string }> = [
+    { id: 'opencode-deepseek', harness: 'workbuddy' },
+  ]
+  const wrapped = {
+    claudeSessionId: null as string | null,
+    transcriptDir: null,
+    command: '/Users/gao/.local/bin/codebuddy-opencode',
+    templateId: 'opencode-deepseek',
+  }
+  assert.equal(chatCapable(wrapped, templates), true)
+  assert.equal(sessionEntryPath('s3', wrapped, templates, 'chat'), '/session/s3/chat')
+})
+
 test('chatCapable：mcode 会话可进对话模式（正文在 MiniMax 本地库）', () => {
   const templates: Array<{ id: string; claudeHome?: string }> = [{ id: 'minimax-mcode' }]
   const mcode = {

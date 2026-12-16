@@ -126,10 +126,12 @@ export function sourceColor(
 
 /** 座舱有对话视图的会话：claude 系（结构化 transcript），或直读自家落盘的 agent */
 const CHAT_CAPABLE_COMMANDS = new Set(['codex', 'codebuddy', 'reasonix', 'kimi', 'pi', 'mcode'])
+// 模板声明了 harness（命令可能是包装器，如 codebuddy-opencode）：按 harness 认，与服务端 agentKindOf 同口径
+const CHAT_CAPABLE_HARNESSES = new Set(['codex', 'workbuddy', 'reasonix', 'kimi', 'pi', 'dsh'])
 
 export function chatCapable(
   session: { claudeSessionId: string | null; transcriptDir?: string | null; command: string; templateId: string },
-  templates?: Array<{ id: string; claudeHome?: string }>
+  templates?: Array<{ id: string; claudeHome?: string; harness?: string }>
 ): boolean {
   if (session.claudeSessionId) return true
   // claude 布局衍生 CLI（qoder 等）：模板声明/服务端自动探测到的 transcript 落盘根
@@ -138,8 +140,10 @@ export function chatCapable(
   if (CHAT_CAPABLE_COMMANDS.has(base)) return true
   // dsh-trae-chat 等 dsh 壳：落盘 ~/.dsh/sessions，服务端按 dsh harness 解析（与 basename.startsWith('dsh') 同口径）
   if (base.startsWith('dsh')) return true
+  const tpl = templates?.find((t) => t.id === session.templateId)
   // claude 包装器会话缺 claudeSessionId（模板 claudeHome 曾丢失）：模板配了 claudeHome 即可走服务端窗口定位
-  return Boolean(templates?.find((t) => t.id === session.templateId)?.claudeHome)
+  if (tpl?.claudeHome) return true
+  return Boolean(tpl?.harness && CHAT_CAPABLE_HARNESSES.has(tpl.harness))
 }
 
 /**
@@ -149,7 +153,7 @@ export function chatCapable(
 export function sessionEntryPath(
   id: string,
   session: { claudeSessionId: string | null; transcriptDir?: string | null; command: string; templateId: string } | null | undefined,
-  templates: Array<{ id: string; claudeHome?: string }> | undefined,
+  templates: Array<{ id: string; claudeHome?: string; harness?: string }> | undefined,
   view: 'terminal' | 'chat'
 ): string {
   const chat = view === 'chat' && !!session && chatCapable(session, templates)
